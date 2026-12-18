@@ -100,27 +100,34 @@ function formatTagRow(row) {
 }
 
 function adapter(db) {
-  if (typeof db.exec === "function") {
+  if (typeof db.batch === "function") {
     return {
-      all: async (sql, ...args) => db.prepare(sql).all(...args),
-      first: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,
-      run: async (sql, ...args) => db.prepare(sql).run(...args),
+      isD1: true,
+      all: async (sql, ...args) => {
+        const stmt = db.prepare(sql)
+        const res = await (args.length ? stmt.bind(...args) : stmt).all()
+        return res.results ?? []
+      },
+      first: async (sql, ...args) => {
+        const stmt = db.prepare(sql)
+        return (await (args.length ? stmt.bind(...args) : stmt).first()) ?? null
+      },
+      run: async (sql, ...args) => {
+        const stmt = db.prepare(sql)
+        return await (args.length ? stmt.bind(...args) : stmt).run()
+      },
+      batchAll: async queries => {
+        const results = await db.batch(queries.map(sql => db.prepare(sql)))
+        return results.map(res => res.results ?? [])
+      },
     }
   }
   return {
-    all: async (sql, ...args) => {
-      const stmt = db.prepare(sql)
-      const res = await (args.length ? stmt.bind(...args) : stmt).all()
-      return res.results ?? []
-    },
-    first: async (sql, ...args) => {
-      const stmt = db.prepare(sql)
-      return (await (args.length ? stmt.bind(...args) : stmt).first()) ?? null
-    },
-    run: async (sql, ...args) => {
-      const stmt = db.prepare(sql)
-      return await (args.length ? stmt.bind(...args) : stmt).run()
-    },
+    isD1: false,
+    all: async (sql, ...args) => db.prepare(sql).all(...args),
+    first: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,
+    run: async (sql, ...args) => db.prepare(sql).run(...args),
+    batchAll: async queries => queries.map(sql => db.prepare(sql).all()),
   }
 }
 
@@ -420,14 +427,22 @@ export async function removeTicketTag(db, ref, tagName) {
 
 export async function loadOrgState(db, today = todayISO()) {
   const io = adapter(db)
-  const [cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw] = await Promise.all([
-    safeAll(io, "SELECT id,number,name,description,starts_at,ends_at,created_at FROM cycles"),
-    safeAll(io, "SELECT id,name,description,color,created_at FROM folders ORDER BY name COLLATE NOCASE ASC"),
-    safeAll(io, "SELECT name,color,created_at FROM tags ORDER BY name COLLATE NOCASE ASC"),
-    safeAll(io, "SELECT uuid,cycle_id FROM ticket_cycles"),
-    safeAll(io, "SELECT uuid,folder_id FROM ticket_folders"),
-    safeAll(io, "SELECT uuid,tag FROM ticket_tags"),
-  ])
+  const queries = [
+    "SELECT id,number,name,description,starts_at,ends_at,created_at FROM cycles",
+    "SELECT id,name,description,color,created_at FROM folders ORDER BY name COLLATE NOCASE ASC",
+    "SELECT name,color,created_at FROM tags ORDER BY name COLLATE NOCASE ASC",
+    "SELECT uuid,cycle_id FROM ticket_cycles",
+    "SELECT uuid,folder_id FROM ticket_folders",
+    "SELECT uuid,tag FROM ticket_tags",
+  ]
+  let loaded
+  try {
+    loaded = await io.batchAll(queries)
+  } catch (err) {
+    if (!/no such table/i.test(err?.message ?? "")) throw err
+    loaded = await Promise.all(queries.map(sql => safeAll(io, sql)))
+  }
+  const [cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw] = loaded
   const cycles = sortCycles(cyclesRaw.map(row => formatCycleRow(row, today)))
   const folders = foldersRaw.map(formatFolderRow)
   const tags = tagsRaw.map(formatTagRow)

@@ -8,6 +8,7 @@ import { advance, annotated, refs, releaseIds } from "../leisure/cycle.mjs"
 import { fields, runAgent, TEAM as connected } from "../leisure/connector.mjs"
 import { combine, compare, select } from "../leisure/shadow.mjs"
 import { install, openLedger, search } from "../leisure/local.mjs"
+import { workspace } from "../leisure/web/site.mjs"
 
 const index = rows => rows.map(i => Object.fromEntries(fields.map(k => [k, i[k]])))
 
@@ -146,7 +147,7 @@ describe("Leisure release comparisons", () => {
 function issue(n, priority = 0) {
   return {
     ...Object.fromEntries(fields.map(k => [k, null])),
-    url: `https://linear.app/example-workspace/issue/AQU-${n}/title`,
+    url: `https://linear.app/${workspace}/issue/AQU-${n}/title`,
     id: `AQU-${n}`,
     uuid: `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`,
     teamId: TEAM,

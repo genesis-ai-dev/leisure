@@ -204,8 +204,10 @@ export async function dashboard(request, env, links = {}) {
       }
     }
     return pathname === "/list" ? await list(env.DB, data) : await brief(env.DB, data, links)
-  } catch {
-    console.error(JSON.stringify({ event: "leisure-unavailable", path: pathname }))
+  } catch (err) {
+    console.error(JSON.stringify({
+      event: "leisure-unavailable", path: pathname, error: err?.message,
+    }))
     return reply(503)
   }
 }

@@ -9,6 +9,7 @@ import { sample } from "./leisure-sample.mjs"
 import { explorer } from "../leisure/explorer.mjs"
 import { install, openLedger } from "../leisure/local.mjs"
 import { snapshot } from "../leisure/snapshot.mjs"
+import { decisionsBase, linearBase, project } from "../leisure/web/site.mjs"
 
 const dir = mkdtempSync(join(tmpdir(), "leisure-browser-"))
 process.env.LEISURE_DECISIONS_DIR = dir
@@ -20,7 +21,7 @@ rows.push(sample(101, {
   labels: ["LinearSync"],
   description: "Test the workflow. <img src=x onerror=alert(1)>",
   attachments: [
-    { title: "Test pull", url: "https://github.com/example-org/example-project/pull/1?test" },
+    { title: "Test pull", url: `${project}/pull/1?test` },
     { title: "Invalid", url: "javascript:alert(1)" },
   ],
   relations: { blockedBy: [], relatedTo: [{ id: "AQU-3", title: "Offline notebook 3" }] },
@@ -43,14 +44,14 @@ try {
   const detail = page.locator("#detail")
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
   await expect(detail.getByRole("link", { name: "Open in Linear" }))
-    .toHaveAttribute("href", "https://linear.app/example-workspace/issue/AQU-101")
+    .toHaveAttribute("href", linearBase + "AQU-101")
   await expect(detail.getByRole("link", { name: /0021/ })).toBeVisible()
   await expect(detail.getByRole("link", { name: /0021/ })).toHaveAttribute(
-    "href", "https://github.com/example-org/example-project/blob/dev/docs/decisions/0021-example.md",
+    "href", decisionsBase + "0021-example.md",
   )
   await detail.getByText("Attachments").click()
   await expect(detail.getByRole("link", { name: "Test pull" }))
-    .toHaveAttribute("href", "https://github.com/example-org/example-project/pull/1")
+    .toHaveAttribute("href", project + "/pull/1")
   await expect(detail.getByRole("link", { name: "Invalid" })).toHaveCount(0)
   await expect(detail.locator("img")).toHaveCount(0)
   await expect(detail).toContainText("<img")

@@ -1,6 +1,6 @@
 // Shared by the operator CLI and the scheduled Codex agent. No Node imports
 // here. Only explicitly selected read operations cross the connector boundary.
-export const TEAM = "00000000-0000-4000-8000-000000000001"
+export const TEAM = "de0f5d29-418f-4f62-ade7-02f77974c598"
 export const fields = `id uuid title status statusType labels assignee assigneeId
 createdBy createdById createdAt updatedAt archivedAt completedAt canceledAt
 startedAt parentId cycleId priority estimate gitBranchName url project

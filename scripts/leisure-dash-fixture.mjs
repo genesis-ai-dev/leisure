@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { publishSQL, schema, snapshot } from "../leisure/snapshot.mjs"
+import { dashboardAuth } from "../leisure/deployment.mjs"
+import { site } from "../leisure/web/site.mjs"
 
-export const site = "https://dash.example.invalid"
+export { site }
 
 function localD1(db) {
   return {
@@ -18,6 +20,9 @@ function localD1(db) {
     },
     batch(statements) {
       return statements.map(s => s.all())
+    },
+    exec(sql) {
+      return db.exec(sql)
     },
   }
 }
@@ -38,7 +43,7 @@ export function fixture(rows) {
       return new Response(readFileSync(new URL("../leisure/web" + file, import.meta.url)))
     } },
     DEV_IDENTITY: { fetch(url, init) {
-      const base = "https://dev.example.invalid/identity/api/v2/auth/"
+      const base = dashboardAuth
       const deny = status => new Response(null, { status })
       if (url === base + "token" && init.method === "POST") {
         const body = JSON.parse(init.body)

@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "leisure-example-dash",
+  "name": "aquilla-leisure-dash",
   "main": "dash-entry.mjs",
   "compatibility_date": "2026-12-17",
   "workers_dev": false,
@@ -20,8 +20,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "leisure-example",
-      "database_id": "00000000-0000-4000-8000-000000000003"
+      "database_name": "aquilla-leisure",
+      "database_id": "fe565222-5641-43c3-90c6-930ebff23974"
     }
   ],
   "assets": {
@@ -32,12 +32,12 @@
   "services": [
     {
       "binding": "DEV_IDENTITY",
-      "service": "example-dev-identity"
+      "service": "aquilla-dev-identity"
     }
   ],
   "routes": [
     {
-      "pattern": "dash.example.invalid",
+      "pattern": "dash.aquilla.app",
       "custom_domain": true
     }
   ],

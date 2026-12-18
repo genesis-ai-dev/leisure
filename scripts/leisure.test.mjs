@@ -10,6 +10,7 @@ import { publishSQL, reconcile, schema, sha, snapshot, TEAM } from "../leisure/s
 import { audit, download, install, openLedger, pickup, search, ticket } from "../leisure/local.mjs"
 import { links, resolveFiles } from "../leisure/uploads.mjs"
 import { uploadWorkspace } from "../leisure/deployment.mjs"
+import { workspace } from "../leisure/web/site.mjs"
 import { cacheFiles } from "../leisure/files.mjs"
 import { collect } from "../leisure/linear.mjs"
 import { loadExport } from "../leisure/snapshot.mjs"
@@ -134,11 +135,11 @@ describe("Leisure read-only mirror", () => {
       install(local, incoming)
       expect(audit(local)).toMatchObject({ total: 51, archived: 1, files: 1 })
       expect(ticket(local, "AQU-1").description).toBe(rows[0].description)
-      const link = "https://linear.app/example-workspace/issue/AQU-1/old-title#comment"
+      const link = `https://linear.app/${workspace}/issue/AQU-1/old-title#comment`
       for (const ref of [link, "1", "aqu-1", rows[0].uuid]) {
         expect(ticket(local, ref).uuid).toBe(rows[0].uuid)
       }
-      expect(() => ticket(local, link.replace("example-workspace", "other"))).toThrow()
+      expect(() => ticket(local, link.replace(workspace, "other"))).toThrow()
       expect(search(local, "regression finding").map(i => i.id)).toEqual(["AQU-1"])
       const files = join(dir, "files")
       await cacheFiles(files, incoming.rows, token, request)
