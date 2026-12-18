@@ -5,7 +5,7 @@ import {
   rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
 
-const assets = new Set(["/", "/app.mjs", "/views.mjs", "/site.mjs", "/style.css"])
+const assets = new Set(["/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css"])
 const reads = new Set(["/list", "/brief"])
 const writes = new Set(["/cycles", "/folders", "/tags", "/ticket"])
 const headers = {

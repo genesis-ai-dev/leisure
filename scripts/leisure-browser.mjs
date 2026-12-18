@@ -19,7 +19,24 @@ const rows = Array.from({ length: 54 }, (_, n) => sample(n + 1))
 rows.push(sample(101, {
   title: "Review the example project", assignee: "Ada", project: "Editor",
   labels: ["LinearSync"],
-  description: "Test the workflow. <img src=x onerror=alert(1)>",
+  description: [
+    "Test the **workflow** with `inline_code`, [Docs](https://example.com/docs),",
+    "[Bad](javascript:alert(1)), ![Shot](https://example.com/shot.png),",
+    "and <img src=x onerror=alert(1)>.",
+    "",
+    "- [x] Parse markdown",
+    "- [ ] Verify styles",
+    "",
+    "```js",
+    "const rendered = true",
+    "```",
+    "",
+    "| Column | Value |",
+    "| :--- | ---: |",
+    "| Format | Markdown |",
+  ].join("\n"),
+  comments: [{ id: "comment-md", author: "Ada", body: "Looks **great** with ~~old~~ fix." }],
+  documents: [{ title: "Design note", content: "> Quoted *spec* note" }],
   attachments: [
     { title: "Test pull", url: `${project}/pull/1?test` },
     { title: "Invalid", url: "javascript:alert(1)" },
@@ -55,6 +72,20 @@ try {
   await expect(detail.getByRole("link", { name: "Invalid" })).toHaveCount(0)
   await expect(detail.locator("img")).toHaveCount(0)
   await expect(detail).toContainText("<img")
+  await expect(detail.locator(".description strong")).toHaveText("workflow")
+  await expect(detail.locator(".description p code")).toHaveText("inline_code")
+  await expect(detail.locator(".description a", { hasText: "Docs" }))
+    .toHaveAttribute("href", "https://example.com/docs")
+  await expect(detail.locator(".description a", { hasText: "Bad" })).toHaveCount(0)
+  await expect(detail.locator(".description a.md-image-link", { hasText: "Shot" }))
+    .toHaveAttribute("href", "https://example.com/shot.png")
+  await expect(detail.locator(".description input[type=checkbox]")).toHaveCount(2)
+  await expect(detail.locator(".description pre.md-code-block code")).toContainText("const rendered = true")
+  await expect(detail.locator(".description table td").last()).toHaveText("Markdown")
+  await expect(detail.locator(".entry .prose strong")).toHaveText("great")
+  await expect(detail.locator(".entry .prose del")).toHaveText("old")
+  await detail.getByText("Documents").click()
+  await expect(detail.locator(".entry .prose blockquote em")).toHaveText("spec")
   expect(new URL(page.url()).hash).toBe("")
   await page.getByText("Status history").click()
   await expect(detail.locator("details[open] time").last()).toBeVisible()

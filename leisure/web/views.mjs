@@ -1,4 +1,5 @@
 import { decisionsBase, project, linearBase } from "./site.mjs"
+import { renderMarkdown } from "./markdown.mjs"
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
 
@@ -662,11 +663,23 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
   return props
 }
 
+function prose(className, text, emptyText = "") {
+  const box = el("div", className)
+  const content = typeof text === "string" ? text : name(text)
+  if (content.trim()) {
+    box.append(renderMarkdown(content))
+  } else if (emptyText) {
+    box.classList.add("empty-prose")
+    box.textContent = emptyText
+  }
+  return box
+}
+
 function discussion(comment) {
   const post = el("div", "entry")
   const line = el("div", "row")
   line.append(el("strong", "", name(comment.author) || "Unknown author"), date(comment.createdAt))
-  post.append(line, el("div", "prose", comment.body))
+  post.append(line, prose("prose", comment.body))
   return post
 }
 
@@ -698,7 +711,7 @@ export function renderDetail(ticket, context = {}) {
     header.append(external("Open in Linear", linearBase + ticket.id))
   }
   paper.append(header, el("h2", "", ticket.title), properties(ticket, context),
-    el("div", "prose description", ticket.description || "No description."))
+    prose("prose description", ticket.description, "No description."))
 
   function section(title, rows, render, open = false) {
     if (!rows?.length) return
@@ -718,7 +731,7 @@ export function renderDetail(ticket, context = {}) {
   section("Attachments", ticket.attachments, attachment)
   section("Documents", ticket.documents, item => {
     const entry = el("div", "entry")
-    entry.append(el("strong", "", item.title), el("div", "prose", item.content))
+    entry.append(el("strong", "", item.title), prose("prose", item.content))
     return entry
   })
   section("Comments", ticket.comments, discussion, true)

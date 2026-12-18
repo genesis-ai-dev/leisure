@@ -21,6 +21,7 @@ const assets = new Map([
   ["/site.mjs", ["site.mjs", "text/javascript"]],
   ["/app.mjs", ["app.mjs", "text/javascript"]],
   ["/views.mjs", ["views.mjs", "text/javascript"]],
+  ["/markdown.mjs", ["markdown.mjs", "text/javascript"]],
 ])
 
 export function decisions() {

@@ -286,7 +286,80 @@ dd code { color: var(--muted) }
   border: 1px solid #d7deda; background: white; color: var(--pine);
 }
 
-.prose { white-space: pre-wrap; line-height: 1.65; font-size: 15px }
+.prose { line-height: 1.65; font-size: 15px; overflow-wrap: anywhere }
+.prose.empty-prose { color: var(--muted); font-style: italic }
+.prose > :first-child { margin-top: 0 }
+.prose > :last-child { margin-bottom: 0 }
+.prose p { margin: 0 0 12px }
+.prose :is(.md-h1, .md-h2, .md-h3, .md-h4, .md-h5, .md-h6) {
+  margin: 22px 0 10px; line-height: 1.3; font-weight: 650; color: var(--ink); letter-spacing: -.3px;
+}
+.prose .md-h1 { font-size: 1.42em; padding-bottom: 6px; border-bottom: 1px solid var(--rule) }
+.prose .md-h2 { font-size: 1.24em; padding-bottom: 4px; border-bottom: 1px solid var(--rule) }
+.prose .md-h3 { font-size: 1.1em }
+.prose .md-h4 { font-size: 1em }
+.prose .md-h5 { font-size: .92em; color: var(--muted) }
+.prose .md-h6 { font-size: .86em; color: var(--muted); text-transform: uppercase; letter-spacing: .5px }
+.prose ul, .prose ol { margin: 0 0 12px; padding-left: 22px }
+.prose li { margin: 4px 0 }
+.prose li > ul, .prose li > ol { margin: 4px 0 }
+.prose li > p { margin: 0 0 6px }
+.prose li > p:last-child { margin-bottom: 0 }
+.prose .md-task-list { list-style: none; padding-left: 2px }
+.prose .md-task-item { display: flex; align-items: flex-start; gap: 8px }
+.prose .md-task-item input[type=checkbox] {
+  appearance: auto; accent-color: var(--pine); width: 14px; height: 14px;
+  margin: 5px 0 0; flex: none; cursor: default; opacity: .9;
+}
+.prose .md-task-body { min-width: 0; flex: 1 }
+.prose .md-task-done > .md-task-body { color: var(--muted) }
+.prose blockquote {
+  margin: 0 0 12px; padding: 8px 14px; border-left: 3px solid #9cc8ba;
+  background: var(--wash); border-radius: 0 8px 8px 0; color: var(--muted);
+}
+.prose blockquote > :first-child { margin-top: 0 }
+.prose blockquote > :last-child { margin-bottom: 0 }
+.prose code {
+  background: #edf1ed; color: #1b3833; padding: 1.5px 5px; border-radius: 5px; font-size: .86em;
+}
+.prose pre.md-code-block {
+  position: relative; margin: 0 0 14px; padding: 12px 14px;
+  background: #f4f6f3; border: 1px solid var(--rule); border-radius: 9px;
+  overflow-x: auto; line-height: 1.5; max-width: 100%;
+}
+.prose pre.md-code-block:has(.md-code-lang) { padding-top: 30px }
+.prose .md-code-lang {
+  position: absolute; top: 7px; right: 10px;
+  font: 600 11px/1 ui-monospace, Menlo, monospace; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .5px; user-select: none;
+}
+.prose pre.md-code-block code {
+  display: block; background: none; padding: 0; border-radius: 0;
+  font-size: 12.5px; white-space: pre; overflow-wrap: normal;
+}
+.prose hr { border: 0; border-top: 1px solid var(--rule); margin: 18px 0 }
+.prose .md-table-wrap { overflow-x: auto; margin: 0 0 14px; max-width: 100% }
+.prose table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.45 }
+.prose th, .prose td { border: 1px solid var(--rule); padding: 7px 10px; text-align: left; vertical-align: top }
+.prose th { background: var(--wash); font-weight: 600; color: var(--ink) }
+.prose tbody tr:nth-child(even) { background: #fbfcfa }
+.prose .md-align-left { text-align: left }
+.prose .md-align-center { text-align: center }
+.prose .md-align-right { text-align: right }
+.prose strong { font-weight: 650 }
+.prose del { color: var(--muted); text-decoration: line-through }
+.prose a {
+  color: var(--pine); text-decoration: underline; text-underline-offset: 2px;
+  text-decoration-color: #12594e55;
+}
+.prose a:hover { text-decoration-color: var(--pine) }
+.prose a.md-image-link {
+  display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px;
+  border-radius: 6px; background: var(--wash); border: 1px solid var(--rule);
+  font-size: .9em; text-decoration: none;
+}
+.prose a.md-image-link::before { content: "↗"; font-size: .85em; opacity: .75 }
+.prose a.md-image-link:hover { background: var(--mint); border-color: #c3dfd2 }
 .description, details { border-top: 1px solid var(--rule) }
 .description { margin-top: 24px; padding: 26px 0 32px }
 details[open] { padding-bottom: 14px }
