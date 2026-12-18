@@ -13,7 +13,12 @@
   "scripts": {
     "test": "vitest run",
     "test:browser": "node scripts/leisure-browser.mjs",
-    "lint": "eslint leisure scripts"
+    "lint": "eslint leisure scripts",
+    "deploy:check": "node scripts/deploy-check.mjs",
+    "deploy:migrate": "node scripts/deploy-migrate.mjs",
+    "deploy:dash": "node scripts/deploy.mjs --target dash",
+    "deploy:api": "node scripts/deploy.mjs --target api",
+    "deploy:all": "node scripts/deploy.mjs --target all"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
