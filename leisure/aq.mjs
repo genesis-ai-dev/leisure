@@ -3,12 +3,17 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs, stripVTControlCharacters } from "node:util"
 import { spawn } from "node:child_process"
-import { audit, download, home, install, meta, openLedger } from "./local.mjs"
+import { audit, download, home, indexRows, install, matches, meta, openLedger, ticket } from "./local.mjs"
 import { context, read, route } from "./client.mjs"
-import { formatBrief, formatList } from "./format.mjs"
+import { formatBrief, formatCycles, formatFolders, formatList, formatTags } from "./format.mjs"
 import { cacheFiles } from "./files.mjs"
+import {
+  addTicketTag, createCycle, createFolder, createTag, deleteCycle, deleteFolder, deleteTag,
+  enrichTicket, filterAndPage, findCycle, findFolder, loadOrgState, removeTicketTag,
+  rolloverCycle, setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
+} from "./organize.mjs"
 
-const help = `Leisure · read-only Linear ticket mirror
+const help = `Leisure · Linear ticket mirror with local organization
   aq open                  Explore the offline replica in your browser
   aq open --account        Sign in with an authorized account
   aq route <operation>     Find the Linear tool for a live change
@@ -21,8 +26,21 @@ const help = `Leisure · read-only Linear ticket mirror
   aq shadow                Show the last Linear comparison and release
   aq brief AQU-123         Show a ticket by ID, UUID or Linear URL
   aq search voice rename   Search titles, descriptions, labels and comments
-  aq list "Ready for QA"   List active tickets in a workflow state
+  aq list [status]         List tickets (filter by status, --cycle, --folder, --tag)
   aq next                  Preview eligible work without claiming it
+  aq cycles                List cycles and progress
+  aq cycle <action> ...    create, update, show, assign, unassign, rollover, delete
+  aq folders               List folders and ticket counts
+  aq folder <action> ...   create, rename, update, show, assign, unassign, delete
+  aq tags                  List all tags (Linear labels + custom tags)
+  aq tag <action> ...      add, remove, create, rename, delete
+  --cycle <ref|none>       Filter list/search by cycle number, name, ID or "none"
+  --folder <ref|none>      Filter list/search by folder name, ID or "none"
+  --tag <name>             Filter list/search by tag (repeatable)
+  --any-tag                Match tickets with any selected --tag (default: all)
+  --start / --end          Cycle start/end dates (YYYY-MM-DD)
+  --description <text>     Optional cycle or folder description
+  --color <name>           Folder or tag color (pine, teal, amber, indigo, coral, plum, sage, slate)
   --files                  Also sync or verify private uploads
   --json                   Include full records and snapshot information
   --limit N                Show up to N results (default 20)`
@@ -33,6 +51,191 @@ function show(result) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, ""))
 }
 
+async function filteredTickets(db, { query = "", status = "", cycle, folder, tags = [], anyTag = false, limit = 20 }) {
+  const org = await loadOrgState(db)
+  const items = query.trim() ? matches(db, query) : indexRows(db)
+  const cycleId = cycle ? (cycle === "none" ? "none" : findCycle(org.cycles, cycle).id) : ""
+  const folderId = folder ? (folder === "none" ? "none" : findFolder(org.folders, folder).id) : ""
+  const lane = status || "All tickets"
+  const filtered = filterAndPage(items, org, {
+    lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
+  })
+  // Collect up to limit matching numbers (filterAndPage pages by 50)
+  const numbers = []
+  for (let offset = 0; offset < filtered.total && numbers.length < limit; offset += 50) {
+    const page = offset === 0 ? filtered : filterAndPage(items, org, {
+      lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset,
+    })
+    numbers.push(...page.numbers)
+  }
+  return numbers.slice(0, limit).map(n => enrichTicket(ticket(db, String(n)), org))
+}
+
+async function runOrgCli(cmd, args, values, limit) {
+  const action = cmd === "cycles" || cmd === "folders" || cmd === "tags"
+    ? "list" : (args[0] || "list")
+  const rest = cmd === "cycles" || cmd === "folders" || cmd === "tags"
+    ? args : args.slice(1)
+  const kind = cmd.endsWith("s") ? cmd.slice(0, -1) : cmd
+  const write = !["list", "show"].includes(action)
+  if (write) openLedger(home).close()
+  const db = openLedger(home, write)
+  try {
+    const info = meta(db)
+    if (!info) throw new Error("Run aq sync first")
+    const print = (result, formatted) => show(values.json
+      ? JSON.stringify({ snapshot: info, result }) : formatted)
+
+    if (kind === "cycle") {
+      if (action === "list") {
+        const org = await loadOrgState(db)
+        const { cycles } = filterAndPage(indexRows(db), org, {})
+        return print(cycles, formatCycles(cycles))
+      }
+      if (action === "show") {
+        const org = await loadOrgState(db)
+        const target = findCycle(org.cycles, rest.join(" "))
+        const { cycles } = filterAndPage(indexRows(db), org, {})
+        const summary = cycles.find(c => c.id === target.id)
+        const issues = await filteredTickets(db, { cycle: target.id, limit })
+        return print({ cycle: summary, tickets: issues },
+          `${formatCycles([summary])}\n\n${formatList(issues) || "No tickets in this cycle"}`)
+      }
+      if (action === "create") {
+        const created = await createCycle(db, {
+          name: rest.join(" ") || undefined,
+          description: values.description,
+          startsAt: values.start,
+          endsAt: values.end,
+        })
+        return print(created, `Created ${formatCycles([created])}`)
+      }
+      if (action === "update") {
+        const org = await loadOrgState(db)
+        const target = findCycle(org.cycles, rest[0])
+        const updated = await updateCycle(db, {
+          id: target.id,
+          name: rest.slice(1).join(" ") || undefined,
+          description: values.description,
+          startsAt: values.start,
+          endsAt: values.end,
+        })
+        return print(updated, `Updated ${formatCycles([updated])}`)
+      }
+      if (action === "assign") {
+        const org = await loadOrgState(db)
+        const target = findCycle(org.cycles, rest.slice(1).join(" "))
+        const res = await setTicketCycle(db, rest[0], target.id)
+        return print(res, `Assigned ${rest[0]} to #${target.number} ${target.name}`)
+      }
+      if (action === "unassign") {
+        const res = await setTicketCycle(db, rest[0], null)
+        return print(res, `Removed ${rest[0]} from its cycle`)
+      }
+      if (action === "rollover") {
+        const org = await loadOrgState(db)
+        const from = findCycle(org.cycles, rest[0])
+        const to = findCycle(org.cycles, rest[1])
+        const res = await rolloverCycle(db, { fromId: from.id, toId: to.id })
+        return print(res, `Rolled over ${res.moved} incomplete ticket(s) from #${from.number} to #${to.number}`)
+      }
+      if (action === "delete") {
+        const org = await loadOrgState(db)
+        const target = findCycle(org.cycles, rest.join(" "))
+        const res = await deleteCycle(db, target.id)
+        return print(res, `Deleted cycle #${target.number} ${target.name}`)
+      }
+      throw new Error("Unknown cycle action. Use list, create, update, show, assign, unassign, rollover or delete.")
+    }
+
+    if (kind === "folder") {
+      if (action === "list") {
+        const org = await loadOrgState(db)
+        const { folders } = filterAndPage(indexRows(db), org, {})
+        return print(folders, formatFolders(folders))
+      }
+      if (action === "show") {
+        const org = await loadOrgState(db)
+        const target = findFolder(org.folders, rest.join(" "))
+        const issues = await filteredTickets(db, { folder: target.id, limit })
+        return print({ folder: target, tickets: issues },
+          `Folder: ${target.name}\n\n${formatList(issues) || "No tickets in this folder"}`)
+      }
+      if (action === "create") {
+        const created = await createFolder(db, {
+          name: rest.join(" "),
+          description: values.description,
+          color: values.color,
+        })
+        return print(created, `Created folder ${created.name}`)
+      }
+      if (action === "rename" || action === "update") {
+        const org = await loadOrgState(db)
+        const target = findFolder(org.folders, rest[0])
+        const updated = await updateFolder(db, {
+          id: target.id,
+          name: rest.slice(1).join(" ") || undefined,
+          description: values.description,
+          color: values.color,
+        })
+        return print(updated, `Updated folder ${updated.name}`)
+      }
+      if (action === "assign") {
+        const org = await loadOrgState(db)
+        const target = findFolder(org.folders, rest.slice(1).join(" "))
+        const res = await setTicketFolder(db, rest[0], target.id)
+        return print(res, `Moved ${rest[0]} into folder ${target.name}`)
+      }
+      if (action === "unassign") {
+        const res = await setTicketFolder(db, rest[0], null)
+        return print(res, `Removed ${rest[0]} from its folder`)
+      }
+      if (action === "delete") {
+        const org = await loadOrgState(db)
+        const target = findFolder(org.folders, rest.join(" "))
+        const res = await deleteFolder(db, target.id)
+        return print(res, `Deleted folder ${target.name}`)
+      }
+      throw new Error("Unknown folder action. Use list, create, rename, update, show, assign, unassign or delete.")
+    }
+
+    if (kind === "tag") {
+      if (action === "list") {
+        const org = await loadOrgState(db)
+        const { tags } = filterAndPage(indexRows(db), org, {})
+        return print(tags, formatTags(tags))
+      }
+      if (action === "create") {
+        const created = await createTag(db, { name: rest.join(" "), color: values.color })
+        return print(created, `Created tag #${created.name}`)
+      }
+      if (action === "rename" || action === "update") {
+        const updated = await updateTag(db, {
+          name: rest[0],
+          newName: rest.slice(1).join(" ") || undefined,
+          color: values.color,
+        })
+        return print(updated, `Updated tag #${updated.name}`)
+      }
+      if (action === "add") {
+        const res = await addTicketTag(db, rest[0], rest.slice(1).join(" "), values.color)
+        return print(res, `Tagged ${rest[0]} with #${res.tag}`)
+      }
+      if (action === "remove") {
+        const res = await removeTicketTag(db, rest[0], rest.slice(1).join(" "))
+        return print(res, `Removed #${res.tag} from ${rest[0]}`)
+      }
+      if (action === "delete") {
+        const res = await deleteTag(db, rest.join(" "))
+        return print(res, `Deleted tag #${res.name}`)
+      }
+      throw new Error("Unknown tag action. Use list, create, rename, add, remove or delete.")
+    }
+  } finally {
+    db.close()
+  }
+}
+
 async function main() {
   const { positionals: [cmd, ...args], values } = parseArgs({
     allowPositionals: true,
@@ -40,6 +243,14 @@ async function main() {
       json: { type: "boolean" }, limit: { type: "string", default: "20" },
       files: { type: "boolean" },
       account: { type: "boolean" },
+      cycle: { type: "string" },
+      folder: { type: "string" },
+      tag: { type: "string", multiple: true },
+      "any-tag": { type: "boolean" },
+      start: { type: "string" },
+      end: { type: "string" },
+      description: { type: "string" },
+      color: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   })
@@ -75,6 +286,9 @@ async function main() {
   if (cmd === "context") {
     return show(JSON.stringify(context(args[0], args.slice(1).join(" "), limit)))
   }
+  if (["cycle", "cycles", "folder", "folders", "tag", "tags"].includes(cmd)) {
+    return await runOrgCli(cmd, args, values, limit)
+  }
   if (!["sync","verify","status","shadow","brief","search","list","next"].includes(cmd)) {
     throw new Error("Unknown command. See aq help.")
   }
@@ -98,7 +312,32 @@ async function main() {
       return show(JSON.stringify(report, null, 2))
     }
     db.exec("BEGIN")
-    const { snapshot: info, result } = read(db, cmd, args.join(" "), limit)
+    const hasOrgFilters = !!(values.cycle || values.folder || values.tag?.length)
+    let info, result
+    if ((cmd === "list" || cmd === "search") && hasOrgFilters) {
+      info = meta(db)
+      if (!info) throw new Error("Run aq sync first")
+      if (cmd === "search" && !args.join(" ").trim()) {
+        throw new Error("Supply search terms")
+      }
+      result = await filteredTickets(db, {
+        query: cmd === "search" ? args.join(" ") : "",
+        status: cmd === "list" ? args.join(" ").trim() : "",
+        cycle: values.cycle,
+        folder: values.folder,
+        tags: values.tag ?? [],
+        anyTag: !!values["any-tag"],
+        limit,
+      })
+    } else {
+      ({ snapshot: info, result } = read(db, cmd, args.join(" "), limit))
+      if (cmd === "brief") {
+        result = enrichTicket(result, await loadOrgState(db))
+      } else if (cmd === "list" || cmd === "search") {
+        const org = await loadOrgState(db)
+        result = result.map(item => enrichTicket(item, org))
+      }
+    }
     let formatted
     switch (cmd) {
       case "shadow": {

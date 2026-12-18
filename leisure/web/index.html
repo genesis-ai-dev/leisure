@@ -39,7 +39,7 @@
           <rect x="4.5" y="9" width="11" height="8" rx="2"/>
           <path d="M7 9V6a3 3 0 1 1 6 0v3"/>
         </svg>
-        Linear · Read only
+        Linear mirror
       </span>
     </div>
   </header>
@@ -60,10 +60,111 @@
       <button id="cancel" type="button">Cancel</button>
     </form>
   </dialog>
+  <dialog id="cycle-dialog" class="org-dialog" aria-labelledby="cycle-dialog-title">
+    <form id="cycle-form">
+      <h2 id="cycle-dialog-title">New cycle</h2>
+      <input id="cycle-id" type="hidden">
+      <label>Name
+        <input id="cycle-name" maxlength="80" placeholder="Cycle 1" autocomplete="off">
+      </label>
+      <div class="date-grid">
+        <label>Start date
+          <input id="cycle-start" type="date" required>
+        </label>
+        <label>End date
+          <input id="cycle-end" type="date" required>
+        </label>
+      </div>
+      <label>Description
+        <input id="cycle-desc" maxlength="500" placeholder="Optional focus or goal" autocomplete="off">
+      </label>
+      <p id="cycle-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="cycle-save" type="submit">Save cycle</button>
+        <button id="cycle-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="rollover-dialog" class="org-dialog" aria-labelledby="rollover-title">
+    <form id="rollover-form">
+      <h2 id="rollover-title">Roll over incomplete tickets</h2>
+      <p id="rollover-note" class="dialog-note"></p>
+      <label>Move incomplete tickets to
+        <select id="rollover-target" required></select>
+      </label>
+      <p id="rollover-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="rollover-save" type="submit">Roll over</button>
+        <button id="rollover-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="folder-dialog" class="org-dialog" aria-labelledby="folder-dialog-title">
+    <form id="folder-form">
+      <h2 id="folder-dialog-title">New folder</h2>
+      <input id="folder-id" type="hidden">
+      <label>Name
+        <input id="folder-name" required maxlength="80" placeholder="e.g. Onboarding" autocomplete="off">
+      </label>
+      <label>Description
+        <input id="folder-desc" maxlength="500" placeholder="Optional folder summary" autocomplete="off">
+      </label>
+      <fieldset class="swatches">
+        <legend>Color</legend>
+        <div id="folder-colors" class="swatch-row"></div>
+      </fieldset>
+      <p id="folder-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="folder-save" type="submit">Save folder</button>
+        <button id="folder-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="tag-dialog" class="org-dialog" aria-labelledby="tag-dialog-title">
+    <form id="tag-form">
+      <h2 id="tag-dialog-title">New tag</h2>
+      <label>Tag name
+        <input id="tag-name" required maxlength="48" placeholder="e.g. urgent, backend" autocomplete="off">
+      </label>
+      <fieldset class="swatches">
+        <legend>Color</legend>
+        <div id="tag-colors" class="swatch-row"></div>
+      </fieldset>
+      <p id="tag-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="tag-save" type="submit">Create tag</button>
+        <button id="tag-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="tag-suggestions"></datalist>
   <main id="workspace">
     <div class="rail">
-      <div class="team">Tickets</div>
-      <nav id="sidebar" aria-label="Ticket views"></nav>
+      <div class="rail-scroll">
+        <div class="team">Tickets</div>
+        <nav id="sidebar" aria-label="Ticket views"></nav>
+        <section class="org-section" aria-labelledby="cycles-heading">
+          <div class="section-head">
+            <span id="cycles-heading" class="team">Cycles</span>
+            <button id="new-cycle" class="add-btn" title="New cycle" aria-label="New cycle" hidden>+</button>
+          </div>
+          <nav id="cycles-nav" class="org-list" aria-label="Cycles"></nav>
+        </section>
+        <section class="org-section" aria-labelledby="folders-heading">
+          <div class="section-head">
+            <span id="folders-heading" class="team">Folders</span>
+            <button id="new-folder" class="add-btn" title="New folder" aria-label="New folder" hidden>+</button>
+          </div>
+          <nav id="folders-nav" class="org-list" aria-label="Folders"></nav>
+        </section>
+        <section class="org-section" aria-labelledby="tags-heading">
+          <div class="section-head">
+            <span id="tags-heading" class="team">Tags</span>
+            <button id="new-tag" class="add-btn" title="New tag" aria-label="New tag" hidden>+</button>
+          </div>
+          <div id="tags-nav" class="tag-cloud" role="group" aria-label="Filter by tags"></div>
+        </section>
+      </div>
       <button id="account">Sign in</button>
     </div>
     <section class="inbox" aria-labelledby="heading">
@@ -72,6 +173,8 @@
         <span id="count"></span>
         <span class="keys"><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
       </div>
+      <div id="context-bar" class="context-bar" hidden></div>
+      <div id="filter-bar" class="filter-bar" hidden></div>
       <div class="results">
         <div id="list"></div>
         <button id="more" hidden>Show more tickets</button>

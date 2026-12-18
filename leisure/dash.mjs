@@ -1,9 +1,12 @@
-import { pageOf } from "./page.mjs"
 import { site } from "./web/site.mjs"
 import { dashboardAuth as identity } from "./deployment.mjs"
+import {
+  enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels, summarizeRow,
+} from "./organize.mjs"
 
 const assets = new Set(["/", "/app.mjs", "/views.mjs", "/site.mjs", "/style.css"])
 const reads = new Set(["/list", "/brief"])
+const writes = new Set(["/cycles", "/folders", "/tags", "/ticket"])
 const headers = {
   // Keep the zone's automatic analytics script out of the dashboard.
   "Cache-Control": "private, no-store, no-transform",
@@ -101,10 +104,17 @@ async function brief(db, { id, digest }, links) {
   if (!row) return reply(503)
   if (row.digest !== digest) return reply(409)
   if (!row.payload) return reply(400)
-  return reply(200, { ...JSON.parse(row.payload), decisions: links[id] ?? [] })
+  const org = await loadOrgState(db)
+  return reply(200, {
+    ...enrichTicket(JSON.parse(row.payload), org),
+    decisions: links[id] ?? [],
+  })
 }
 
-async function list(db, { query = "", lane = "All tickets", offset = 0, digest }) {
+async function list(db, {
+  query = "", lane = "All tickets", cycleId = "", folderId = "",
+  tags = [], tagMode = "all", offset = 0, digest,
+}) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !digest)) return reply(400)
   const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
@@ -112,7 +122,8 @@ async function list(db, { query = "", lane = "All tickets", offset = 0, digest }
   // Read the manifest and matching numbers together. Only the selected page
   // needs title/assignee fields. Exact ticket IDs go directly to the primary key.
   const number = /^AQU-([1-9]\d{0,9})$/i.exec(query.trim())?.[1]
-  const index = "SELECT number,status,archived FROM tickets WHERE " + published
+  const index = "SELECT number,uuid,status,archived,json_extract(payload,'$.labels') AS labels " +
+    "FROM tickets WHERE " + published
   let lookup
   if (number) {
     lookup = db.prepare(index + " AND number=?").bind(Number(number))
@@ -132,21 +143,31 @@ async function list(db, { query = "", lane = "All tickets", offset = 0, digest }
   const snapshot = meta.results[0]
   if (!snapshot) return reply(503)
   if (digest && digest !== snapshot.digest) return reply(409)
-  const { numbers, ...page } = pageOf(hits.results, lane, offset)
+  const org = await loadOrgState(db)
+  let page, numbers
+  try {
+    ({ numbers, ...page } = filterAndPage(hits.results, org, {
+      lane, cycleId, folderId, tags, tagMode, offset,
+    }))
+  } catch (err) {
+    return reply(err.status ?? 400, { error: err.message })
+  }
   let rows = []
   if (numbers.length) {
     const result = await db.prepare(`
-      SELECT 'AQU-'||number AS id, status, json_extract(payload,'$.title') AS title,
+      SELECT 'AQU-'||number AS id, uuid, status, json_extract(payload,'$.title') AS title,
         json_extract(payload,'$.archivedAt') AS archivedAt,
         json_extract(payload,'$.updatedAt') AS updatedAt,
-        json_extract(payload,'$.assignee') AS assignee
+        json_extract(payload,'$.assignee') AS assignee,
+        json_extract(payload,'$.labels') AS labels
       FROM tickets WHERE snapshot=? AND ${published}
         AND number IN (SELECT value FROM json_each(?)) ORDER BY number DESC
     `).bind(snapshot.digest, JSON.stringify(numbers)).all()
-    rows = result.results
-    if (rows.length !== numbers.length) return reply(409)
+    if (result.results.length !== numbers.length) return reply(409)
+    rows = result.results.map(row =>
+      summarizeRow({ ...row, labels: parseLabels(row.labels) }, org))
   }
-  return reply(200, { ...page, rows, snapshot, account: true })
+  return reply(200, { ...page, rows, snapshot, account: true, editable: true })
 }
 
 export async function dashboard(request, env, links = {}) {
@@ -160,7 +181,8 @@ export async function dashboard(request, env, links = {}) {
         pathname === "/" ? "text/html" : "text/css"
       return new Response(asset.body, { headers: { ...headers, "Content-Type": type + "; charset=utf-8" } })
     }
-    if (!reads.has(pathname) && !["/login", "/logout"].includes(pathname)) return reply(404)
+    if (!reads.has(pathname) && !writes.has(pathname) &&
+        !["/login", "/logout"].includes(pathname)) return reply(404)
     if (request.method !== "POST") return reply(405)
     if (request.headers.get("Origin") !== site ||
         request.headers.get("Content-Type") !== "application/json" ||
@@ -173,6 +195,14 @@ export async function dashboard(request, env, links = {}) {
     if (pathname === "/login") return await login(request, env, data)
     const status = await access(env, token)
     if (status !== 200) return reply(status)
+    if (writes.has(pathname)) {
+      try {
+        return reply(200, await handleOrgAction(env.DB, pathname, data))
+      } catch (err) {
+        if (err?.status) return reply(err.status, { error: err.message })
+        throw err
+      }
+    }
     return pathname === "/list" ? await list(env.DB, data) : await brief(env.DB, data, links)
   } catch {
     console.error(JSON.stringify({ event: "leisure-unavailable", path: pathname }))

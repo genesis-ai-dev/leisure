@@ -1,9 +1,16 @@
 import { site } from "./site.mjs"
-import { renderLanes, renderList, renderDetail } from "./views.mjs"
+import {
+  renderContextBar, renderCycles, renderDetail, renderFilterBar,
+  renderFolders, renderLanes, renderList, renderSwatches, renderTags,
+} from "./views.mjs"
 
 const el = id => document.getElementById(id)
 const search = el("search")
 const dialog = el("signin")
+const cycleDialog = el("cycle-dialog")
+const rolloverDialog = el("rollover-dialog")
+const folderDialog = el("folder-dialog")
+const tagDialog = el("tag-dialog")
 const hosted = location.origin === site
 const key = !hosted && (location.hash.slice(1) || sessionStorage.getItem("launch"))
 const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
@@ -11,9 +18,12 @@ const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
 history.replaceState(null, "", "/")
 if (key) sessionStorage.setItem("launch", key)
 
-let lane = "All tickets", rows = [], selected, digest
+let lane = "All tickets", cycleId = "", folderId = "", selectedTags = [], tagMode = "all"
+let cycles = [], folders = [], tags = [], editable = false
+let rows = [], selected, digest, currentTicket = null
 let listing = 0, reading = 0, account = hosted, signedIn = false, timer
 let freshness, loadedQuery, idle
+let folderColor = "pine", tagColor = "slate", rolloverFromId = ""
 
 async function api(path, data = {}) {
   const response = await fetch("/" + path, {
@@ -24,7 +34,12 @@ async function api(path, data = {}) {
     },
     body: JSON.stringify(data),
   })
-  if (!response.ok) throw new Error(String(response.status))
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const error = new Error(String(response.status))
+    error.detail = payload?.error || ""
+    throw error
+  }
   clearTimeout(idle)
   if (path !== "logout") idle = setTimeout(() => {
     if (hosted) return signIn()
@@ -32,7 +47,13 @@ async function api(path, data = {}) {
     sessionStorage.removeItem("launch")
     el("status").textContent = "Session expired. Run aq open again."
   }, 30 * 60000)
-  return response.json()
+  return payload
+}
+
+function closeOrgDialogs() {
+  for (const d of [cycleDialog, rolloverDialog, folderDialog, tagDialog]) {
+    if (d.open) d.close()
+  }
 }
 
 function signIn(message = "") {
@@ -43,14 +64,23 @@ function signIn(message = "") {
 
 function clear() {
   clearTimeout(idle)
+  closeOrgDialogs()
   listing++
   reading++
   clearTimeout(timer)
   loadedQuery = undefined
   rows = []
-  selected = digest = freshness = null
+  cycles = []
+  folders = []
+  tags = []
+  editable = false
+  selected = digest = freshness = currentTicket = null
   signedIn = false
   lane = "All tickets"
+  cycleId = ""
+  folderId = ""
+  selectedTags = []
+  tagMode = "all"
   search.value = ""
   el("status").textContent = ""
   el("freshness").removeAttribute("title")
@@ -58,8 +88,14 @@ function clear() {
   el("count").textContent = el("freshness").textContent = ""
   el("more").hidden = true
   el("account").textContent = "Sign in"
+  for (const id of ["new-cycle", "new-folder", "new-tag"]) el(id).hidden = true
   document.body.dataset.detail = "false"
   renderLanes([], lane)
+  renderCycles([], "")
+  renderFolders([], "")
+  renderTags([], [])
+  renderContextBar({ cycle: null, folder: null, editable: false, cycleCount: 0 })
+  renderFilterBar({ cycle: null, folder: null, cycleId: "", folderId: "", selectedTags: [], tagMode })
   renderList([], null)
   renderDetail(null)
 }
@@ -69,9 +105,11 @@ function problem(error) {
     account = true
     signIn()
   } else if (error.message === "409") {
-    el("status").textContent = "Tickets changed. Refresh to load the latest copy."
-  } else if (error.message === "400") {
-    el("status").textContent = "No ticket found or invalid search. Try 1 to 40 words."
+    el("status").textContent = error.detail || "Tickets changed. Refresh to load the latest copy."
+  } else if (error.message === "400" || error.message === "404") {
+    el("status").textContent = error.detail || "No ticket found or invalid search. Try 1 to 40 words."
+  } else if (error.message === "403") {
+    el("status").textContent = error.detail || "This session is read-only."
   } else {
     if (hosted) return signIn("Leisure is unavailable. Try again in a moment.")
     clear()
@@ -103,46 +141,69 @@ async function select(id, open = true) {
     row.setAttribute("aria-current", "true")
     row.scrollIntoView({ block: "nearest" })
   }
-  if (!id) return renderDetail(null)
+  if (!id) {
+    currentTicket = null
+    return renderDetail(null)
+  }
   el("detail").textContent = "Loading ticket…"
   try {
     const ticket = await api("brief", { id, digest })
     if (version !== reading) return
-    renderDetail(ticket)
+    currentTicket = ticket
+    renderDetail(ticket, { cycles, folders, editable })
     el("status").textContent = ""
   } catch (error) {
     if (version !== reading) return
+    currentTicket = null
     renderDetail(null)
     problem(error)
   }
 }
 
-async function load({ more = false, refresh = false } = {}) {
+async function load({ more = false, refresh = false, preserve = false } = {}) {
   clearTimeout(timer)
   const version = ++listing
   const query = search.value
-  const show = document.body.dataset.detail === "true" && refresh
+  const show = document.body.dataset.detail === "true" && (refresh || preserve)
   if (!more) reading++
   el("status").textContent = refresh ? "Refreshing tickets…" : ""
   try {
     const data = await api("list", {
-      query, lane, offset: more ? rows.length : 0,
+      query, lane, cycleId, folderId, tags: selectedTags, tagMode,
+      offset: more ? rows.length : 0,
       digest: more ? digest : undefined, refresh,
     })
     if (version !== listing) return
     loadedQuery = query
     account = signedIn = data.account
+    editable = !!data.editable
     digest = data.snapshot.digest
     freshness = data
+    cycles = data.cycles ?? []
+    folders = data.folders ?? []
+    tags = data.tags ?? []
+    if (cycleId && cycleId !== "none" && !cycles.some(c => c.id === cycleId)) cycleId = ""
+    if (folderId && folderId !== "none" && !folders.some(f => f.id === folderId)) folderId = ""
+    const activeCycle = cycles.find(c => c.id === cycleId) ?? null
+    const activeFolder = folders.find(f => f.id === folderId) ?? null
+
     showFreshness()
     el("account").textContent = account ? "Sign out" : "This device"
-    el("heading").textContent = lane
+    for (const id of ["new-cycle", "new-folder", "new-tag"]) el(id).hidden = !editable
+    el("heading").textContent = activeCycle?.name || activeFolder?.name || lane
     el("count").textContent = data.total.toLocaleString()
     rows = more ? [...rows, ...data.rows] : data.rows
     renderLanes(data.lanes, lane)
+    renderCycles(cycles, cycleId)
+    renderFolders(folders, folderId)
+    renderTags(tags, selectedTags)
+    renderContextBar({ cycle: activeCycle, folder: activeFolder, editable, cycleCount: cycles.length })
+    renderFilterBar({
+      cycle: activeCycle, folder: activeFolder, cycleId, folderId, selectedTags, tagMode,
+    })
     if (!more) el("list").parentElement.scrollTop = 0
     el("more").hidden = rows.length >= data.total
-    const keep = (more || refresh) && rows.some(row => row.id === selected)
+    const keep = (more || refresh || preserve) && rows.some(row => row.id === selected)
     const id = keep ? selected : rows[0]?.id
     renderList(rows, id)
     el("status").textContent = ""
@@ -152,6 +213,7 @@ async function load({ more = false, refresh = false } = {}) {
     if (!more && error.message === "400") {
       rows = []
       selected = null
+      currentTicket = null
       renderList([], null)
       renderDetail(null)
       el("more").hidden = true
@@ -161,8 +223,74 @@ async function load({ more = false, refresh = false } = {}) {
   }
 }
 
+function toggleTagFilter(tagName) {
+  const key = tagName.toLowerCase()
+  const idx = selectedTags.findIndex(t => t.toLowerCase() === key)
+  if (idx >= 0) selectedTags = selectedTags.filter((_, i) => i !== idx)
+  else selectedTags = [...selectedTags, tagName]
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load()
+}
+
+function openCycleModal(cycle = null) {
+  el("cycle-error").textContent = ""
+  el("cycle-id").value = cycle?.id ?? ""
+  el("cycle-dialog-title").textContent = cycle ? "Edit cycle" : "New cycle"
+  el("cycle-save").textContent = cycle ? "Save changes" : "Create cycle"
+  el("cycle-name").value = cycle?.name ?? ""
+  el("cycle-desc").value = cycle?.description ?? ""
+  const today = new Date()
+  const twoWeeks = new Date(today.getTime() + 13 * 86400000)
+  el("cycle-start").value = cycle?.startsAt ?? today.toISOString().slice(0, 10)
+  el("cycle-end").value = cycle?.endsAt ?? twoWeeks.toISOString().slice(0, 10)
+  cycleDialog.showModal()
+}
+
+function openRolloverModal(id) {
+  const source = cycles.find(c => c.id === id)
+  const targets = cycles.filter(c => c.id !== id)
+  if (!source || !targets.length) return
+  rolloverFromId = id
+  el("rollover-error").textContent = ""
+  el("rollover-note").textContent =
+    `Move incomplete tickets from #${source.number} ${source.name} into another cycle. Completed, canceled and archived tickets stay put.`
+  const selectEl = el("rollover-target")
+  selectEl.replaceChildren(...targets.map(c => {
+    const opt = document.createElement("option")
+    opt.value = c.id
+    opt.textContent = `#${c.number} ${c.name} (${c.status})`
+    return opt
+  }))
+  rolloverDialog.showModal()
+}
+
+function openFolderModal(folder = null) {
+  el("folder-error").textContent = ""
+  el("folder-id").value = folder?.id ?? ""
+  el("folder-dialog-title").textContent = folder ? "Edit folder" : "New folder"
+  el("folder-save").textContent = folder ? "Save changes" : "Create folder"
+  el("folder-name").value = folder?.name ?? ""
+  el("folder-desc").value = folder?.description ?? ""
+  folderColor = folder?.color ?? "pine"
+  renderSwatches("folder-colors", folderColor)
+  folderDialog.showModal()
+}
+
+function openTagModal() {
+  el("tag-error").textContent = ""
+  el("tag-name").value = ""
+  tagColor = "slate"
+  renderSwatches("tag-colors", tagColor)
+  tagDialog.showModal()
+}
+
 el("refresh").onclick = () => load({ refresh: true })
 el("more").onclick = () => load({ more: true })
+el("new-cycle").onclick = () => openCycleModal()
+el("new-folder").onclick = () => openFolderModal()
+el("new-tag").onclick = () => openTagModal()
+
 el("sidebar").onclick = event => {
   const button = event.target.closest("[data-lane]")
   if (!button) return
@@ -170,10 +298,235 @@ el("sidebar").onclick = event => {
   loadedQuery = undefined
   void load()
 }
-el("workspace").addEventListener("click", event => {
+
+el("cycles-nav").onclick = event => {
+  const button = event.target.closest("[data-cycle]")
+  if (!button) return
+  cycleId = cycleId === button.dataset.cycle ? "" : button.dataset.cycle
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load()
+}
+
+el("folders-nav").onclick = event => {
+  const button = event.target.closest("[data-folder]")
+  if (!button) return
+  folderId = folderId === button.dataset.folder ? "" : button.dataset.folder
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load()
+}
+
+el("tags-nav").onclick = event => {
+  const button = event.target.closest("[data-filter-tag]")
+  if (button) toggleTagFilter(button.dataset.filterTag)
+}
+
+el("context-bar").onclick = async event => {
+  const editCycle = event.target.closest("[data-edit-cycle]")
+  if (editCycle) return openCycleModal(cycles.find(c => c.id === editCycle.dataset.editCycle))
+  const rollover = event.target.closest("[data-rollover-cycle]")
+  if (rollover) return openRolloverModal(rollover.dataset.rolloverCycle)
+  const delCycle = event.target.closest("[data-delete-cycle]")
+  if (delCycle) {
+    try {
+      await api("cycles", { action: "delete", id: delCycle.dataset.deleteCycle })
+      if (cycleId === delCycle.dataset.deleteCycle) cycleId = ""
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+    return
+  }
+  const editFolder = event.target.closest("[data-edit-folder]")
+  if (editFolder) return openFolderModal(folders.find(f => f.id === editFolder.dataset.editFolder))
+  const delFolder = event.target.closest("[data-delete-folder]")
+  if (delFolder) {
+    try {
+      await api("folders", { action: "delete", id: delFolder.dataset.deleteFolder })
+      if (folderId === delFolder.dataset.deleteFolder) folderId = ""
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+  }
+}
+
+el("filter-bar").onclick = event => {
+  if (event.target.closest("[data-clear-cycle]")) {
+    cycleId = ""
+    return void load()
+  }
+  if (event.target.closest("[data-clear-folder]")) {
+    folderId = ""
+    return void load()
+  }
+  const tagBtn = event.target.closest("[data-filter-tag]")
+  if (tagBtn) return toggleTagFilter(tagBtn.dataset.filterTag)
+  if (event.target.closest("[data-toggle-tag-mode]")) {
+    tagMode = tagMode === "all" ? "any" : "all"
+    return void load()
+  }
+  if (event.target.closest("[data-clear-filters]")) {
+    cycleId = ""
+    folderId = ""
+    selectedTags = []
+    tagMode = "all"
+    void load()
+  }
+}
+
+el("workspace").addEventListener("click", async event => {
+  const removeTag = event.target.closest("[data-remove-tag]")
+  if (removeTag) {
+    try {
+      await api("ticket", {
+        action: "remove-tag", id: removeTag.dataset.ticketId, tag: removeTag.dataset.removeTag,
+      })
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+    return
+  }
+  const detailTag = event.target.closest("#detail [data-filter-tag]")
+  if (detailTag) return toggleTagFilter(detailTag.dataset.filterTag)
+  const detailCycle = event.target.closest("#detail [data-cycle]")
+  if (detailCycle) {
+    cycleId = detailCycle.dataset.cycle
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const detailFolder = event.target.closest("#detail [data-folder]")
+  if (detailFolder) {
+    folderId = detailFolder.dataset.folder
+    document.body.dataset.detail = "false"
+    return void load()
+  }
   const button = event.target.closest("[data-id]")
   if (button) void select(button.dataset.id)
 })
+
+el("detail").addEventListener("change", async event => {
+  const cycleSelect = event.target.closest("[data-assign-cycle]")
+  if (cycleSelect) {
+    try {
+      await api("ticket", {
+        action: "set-cycle", id: cycleSelect.dataset.assignCycle, cycleId: cycleSelect.value || null,
+      })
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+    return
+  }
+  const folderSelect = event.target.closest("[data-assign-folder]")
+  if (folderSelect) {
+    try {
+      await api("ticket", {
+        action: "set-folder", id: folderSelect.dataset.assignFolder, folderId: folderSelect.value || null,
+      })
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+  }
+})
+
+el("detail").addEventListener("submit", async event => {
+  const form = event.target.closest("[data-add-tag-form]")
+  if (!form) return
+  event.preventDefault()
+  const input = form.querySelector("input")
+  const value = input.value.trim()
+  if (!value) return
+  try {
+    await api("ticket", { action: "add-tag", id: form.dataset.addTagForm, tag: value })
+    input.value = ""
+    await load({ preserve: true })
+  } catch (error) { problem(error) }
+})
+
+// Modal forms
+el("cycle-cancel").onclick = () => cycleDialog.close()
+el("cycle-form").onsubmit = async event => {
+  event.preventDefault()
+  el("cycle-error").textContent = ""
+  const id = el("cycle-id").value
+  try {
+    const saved = await api("cycles", {
+      action: id ? "update" : "create",
+      ...(id ? { id } : {}),
+      name: el("cycle-name").value,
+      startsAt: el("cycle-start").value,
+      endsAt: el("cycle-end").value,
+      description: el("cycle-desc").value,
+    })
+    cycleDialog.close()
+    await load({ preserve: true })
+    if (!id && saved?.name) el("status").textContent = `Created cycle #${saved.number} ${saved.name}.`
+  } catch (error) {
+    el("cycle-error").textContent = error.detail || "Could not save cycle."
+  }
+}
+
+el("rollover-cancel").onclick = () => rolloverDialog.close()
+el("rollover-form").onsubmit = async event => {
+  event.preventDefault()
+  el("rollover-error").textContent = ""
+  const toId = el("rollover-target").value
+  try {
+    const res = await api("cycles", { action: "rollover", fromId: rolloverFromId, toId })
+    rolloverDialog.close()
+    cycleId = toId
+    await load({ preserve: true })
+    el("status").textContent = `Rolled over ${res.moved} incomplete ticket(s).`
+  } catch (error) {
+    el("rollover-error").textContent = error.detail || "Could not roll over tickets."
+  }
+}
+
+el("folder-colors").onclick = event => {
+  const btn = event.target.closest("[data-swatch]")
+  if (!btn) return
+  folderColor = btn.dataset.swatch
+  renderSwatches("folder-colors", folderColor)
+}
+el("folder-cancel").onclick = () => folderDialog.close()
+el("folder-form").onsubmit = async event => {
+  event.preventDefault()
+  el("folder-error").textContent = ""
+  const id = el("folder-id").value
+  try {
+    const saved = await api("folders", {
+      action: id ? "update" : "create",
+      ...(id ? { id } : {}),
+      name: el("folder-name").value,
+      description: el("folder-desc").value,
+      color: folderColor,
+    })
+    folderDialog.close()
+    await load({ preserve: true })
+    if (!id && saved?.name) el("status").textContent = `Created folder ${saved.name}.`
+  } catch (error) {
+    el("folder-error").textContent = error.detail || "Could not save folder."
+  }
+}
+
+el("tag-colors").onclick = event => {
+  const btn = event.target.closest("[data-swatch]")
+  if (!btn) return
+  tagColor = btn.dataset.swatch
+  renderSwatches("tag-colors", tagColor)
+}
+el("tag-cancel").onclick = () => tagDialog.close()
+el("tag-form").onsubmit = async event => {
+  event.preventDefault()
+  el("tag-error").textContent = ""
+  try {
+    const created = await api("tags", {
+      action: "create", name: el("tag-name").value, color: tagColor,
+    })
+    tagDialog.close()
+    await load({ preserve: true })
+    if (currentTicket && created?.name) {
+      el("status").textContent = `Created tag #${created.name}.`
+    }
+  } catch (error) {
+    el("tag-error").textContent = error.detail || "Could not create tag."
+  }
+}
+
 el("back").onclick = () => { document.body.dataset.detail = "false" }
 search.oninput = () => {
   listing++
@@ -183,7 +536,11 @@ search.oninput = () => {
 }
 
 document.addEventListener("keydown", async event => {
-  if (dialog.open || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  if (document.querySelector("dialog[open]") ||
+      event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  const inField = event.target !== search &&
+    ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName)
+  if (inField) return
   if (event.key === "/" && event.target !== search) {
     event.preventDefault()
     search.focus()
@@ -270,7 +627,7 @@ if (hosted) {
   dialog.classList.add("hosted")
   el("login").prepend(document.querySelector(".brand").cloneNode(true))
   el("signin-title").textContent = "Sign in to view tickets"
-  el("intro").textContent = "Use your team account. You can browse tickets and history here. Make changes in Linear."
+  el("intro").textContent = "Use your team account. You can browse tickets and organize cycles, folders and tags here."
   el("cancel").hidden = true
   if (sessions) sessions.onmessage = () => signIn()
   window.addEventListener("pagehide", () => {

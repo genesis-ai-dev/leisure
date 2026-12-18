@@ -100,12 +100,22 @@ export function ticket(db, id) {
 export function matches(db, query, limit = -1) {
   const tokens = query.match(/[\p{L}\p{N}]+/gu)
   if (!tokens?.length || tokens.length > 40) throw new Error("Use 1 to 40 search terms")
-  return db.prepare(`SELECT t.number,t.status,t.archived FROM search JOIN tickets t
+  return db.prepare(`SELECT t.number,t.uuid,t.status,t.archived,
+      json_extract(t.payload,'$.labels') AS labels
+    FROM search JOIN tickets t
     ON t.number=search.rowid WHERE search MATCH ?
       AND t.snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)
     ORDER BY (search.identifier = ? COLLATE NOCASE) DESC,
       bm25(search,10,5,2,1,1), t.number DESC LIMIT ?`)
     .all(tokens.map(t => '"' + t + '"*').join(" AND "), query.trim(), limit)
+}
+
+export function indexRows(db) {
+  return db.prepare(`SELECT number,uuid,status,archived,
+      json_extract(payload,'$.labels') AS labels
+    FROM tickets
+    WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)
+    ORDER BY number DESC`).all()
 }
 
 export function search(db, query, limit = 20) {

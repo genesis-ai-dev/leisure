@@ -1,7 +1,13 @@
 import { decisionsBase, project, linearBase } from "./site.mjs"
 
+export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
+
 function name(value) {
   return String(value?.name ?? value?.displayName ?? value?.value ?? value ?? "")
+}
+
+function colorClass(color) {
+  return COLORS.includes(color) ? "color-" + color : "color-slate"
 }
 
 function el(tag, className = "", value) {
@@ -11,15 +17,21 @@ function el(tag, className = "", value) {
   return node
 }
 
-function icon(path) {
+function icon(path, className = "") {
   const ns = "http://www.w3.org/2000/svg"
   const svg = document.createElementNS(ns, "svg")
   svg.setAttribute("viewBox", "0 0 20 20")
   svg.setAttribute("aria-hidden", "true")
+  if (className) svg.setAttribute("class", className)
   const stroke = document.createElementNS(ns, "path")
   stroke.setAttribute("d", path)
   svg.append(stroke)
   return svg
+}
+
+function folderIcon(color) {
+  return icon("M3 5.5A1.5 1.5 0 0 1 4.5 4h4l1.5 2h5.5A1.5 1.5 0 0 1 17 7.5v7A1.5 1.5 0 0 1 15.5 16h-11A1.5 1.5 0 0 1 3 14.5z",
+    "folder-icon " + colorClass(color))
 }
 
 function marker(status) {
@@ -42,6 +54,7 @@ function marker(status) {
 
 const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
 const longDate = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" })
+const utcDay = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" })
 
 function date(value, short = false) {
   const time = Date.parse(value)
@@ -50,6 +63,13 @@ function date(value, short = false) {
   node.dateTime = new Date(time).toISOString()
   node.title = longDate.format(time)
   return node
+}
+
+function formatRange(startsAt, endsAt) {
+  const start = Date.parse(startsAt + "T00:00:00Z")
+  const end = Date.parse(endsAt + "T00:00:00Z")
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return `${startsAt} – ${endsAt}`
+  return `${utcDay.format(start)} – ${utcDay.format(end)}`
 }
 
 export function renderLanes(lanes, active) {
@@ -61,6 +81,171 @@ export function renderLanes(lanes, active) {
     return button
   })
   document.getElementById("sidebar").replaceChildren(...buttons)
+}
+
+export function renderCycles(cycles, activeCycleId) {
+  const nav = document.getElementById("cycles-nav")
+  if (!cycles.length) {
+    nav.replaceChildren(el("p", "org-empty", "No cycles yet"))
+    return
+  }
+  const items = cycles.map(cycle => {
+    const button = el("button", "lane")
+    button.dataset.cycle = cycle.id
+    button.setAttribute("aria-pressed", String(cycle.id === activeCycleId))
+    button.title = `${cycle.name} · ${cycle.status} (${formatRange(cycle.startsAt, cycle.endsAt)})`
+    const dot = el("span", "cycle-dot " + cycle.status)
+    const label = el("span", "lane-name", cycle.name)
+    const stat = el("span", "cycle-pct", `${cycle.completed}/${cycle.total}`)
+    button.append(dot, label, stat)
+    return button
+  })
+  nav.replaceChildren(...items)
+}
+
+export function renderFolders(folders, activeFolderId) {
+  const nav = document.getElementById("folders-nav")
+  if (!folders.length) {
+    nav.replaceChildren(el("p", "org-empty", "No folders yet"))
+    return
+  }
+  const items = folders.map(folder => {
+    const button = el("button", "lane")
+    button.dataset.folder = folder.id
+    button.setAttribute("aria-pressed", String(folder.id === activeFolderId))
+    button.append(folderIcon(folder.color), el("span", "lane-name", folder.name), el("span", "total", folder.count))
+    return button
+  })
+  nav.replaceChildren(...items)
+}
+
+export function renderTags(tags, selectedTags) {
+  const nav = document.getElementById("tags-nav")
+  const datalist = document.getElementById("tag-suggestions")
+  datalist.replaceChildren(...tags.map(tag => {
+    const option = document.createElement("option")
+    option.value = tag.name
+    return option
+  }))
+  if (!tags.length) {
+    nav.replaceChildren(el("p", "org-empty", "No tags yet"))
+    return
+  }
+  const active = new Set(selectedTags.map(t => t.toLowerCase()))
+  const pills = tags.map(tag => {
+    const button = el("button", "tag-pill " + colorClass(tag.color))
+    button.dataset.filterTag = tag.name
+    button.setAttribute("aria-pressed", String(active.has(tag.name.toLowerCase())))
+    button.append(el("span", "tag-dot"), el("span", "tag-label", tag.name), el("span", "total", tag.count))
+    return button
+  })
+  nav.replaceChildren(...pills)
+}
+
+export function renderContextBar({ cycle, folder, editable, cycleCount }) {
+  const bar = document.getElementById("context-bar")
+  if (!cycle && !folder) {
+    bar.hidden = true
+    bar.replaceChildren()
+    return
+  }
+  bar.hidden = false
+  const parts = []
+  if (cycle) {
+    const top = el("div", "context-top")
+    top.append(
+      el("span", "context-badge " + cycle.status, cycle.status),
+      el("span", "context-dates", `#${cycle.number} · ${formatRange(cycle.startsAt, cycle.endsAt)}`),
+    )
+    if (editable) {
+      const actions = el("div", "context-actions")
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.dataset.editCycle = cycle.id
+      actions.append(editBtn)
+      if (cycleCount > 1) {
+        const rollBtn = el("button", "mini-btn", "Roll over")
+        rollBtn.dataset.rolloverCycle = cycle.id
+        actions.append(rollBtn)
+      }
+      const delBtn = el("button", "mini-btn danger", "Delete")
+      delBtn.dataset.deleteCycle = cycle.id
+      actions.append(delBtn)
+      top.append(actions)
+    }
+    parts.push(top)
+    if (cycle.description) parts.push(el("p", "context-desc", cycle.description))
+    const progress = el("div", "context-progress")
+    const track = el("div", "progress-track")
+    const fill = el("div", "progress-fill")
+    fill.style.width = cycle.percent + "%"
+    track.append(fill)
+    progress.append(track, el("span", "", `${cycle.completed}/${cycle.total} done (${cycle.percent}%)`))
+    parts.push(progress)
+  }
+  if (folder) {
+    const top = el("div", "context-top")
+    top.append(folderIcon(folder.color), el("strong", "", folder.name))
+    if (editable) {
+      const actions = el("div", "context-actions")
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.dataset.editFolder = folder.id
+      const delBtn = el("button", "mini-btn danger", "Delete")
+      delBtn.dataset.deleteFolder = folder.id
+      actions.append(editBtn, delBtn)
+      top.append(actions)
+    }
+    parts.push(top)
+    if (folder.description) parts.push(el("p", "context-desc", folder.description))
+  }
+  bar.replaceChildren(...parts)
+}
+
+export function renderFilterBar({ cycle, folder, cycleId, folderId, selectedTags, tagMode }) {
+  const bar = document.getElementById("filter-bar")
+  const hasFilters = !!(cycleId || folderId || selectedTags.length)
+  bar.hidden = !hasFilters
+  if (!hasFilters) {
+    bar.replaceChildren()
+    return
+  }
+  const nodes = []
+  if (cycleId) {
+    const chip = el("button", "filter-chip", `Cycle: ${cycle ? cycle.name : "None"} ×`)
+    chip.dataset.clearCycle = "true"
+    nodes.push(chip)
+  }
+  if (folderId) {
+    const chip = el("button", "filter-chip", `Folder: ${folder ? folder.name : "None"} ×`)
+    chip.dataset.clearFolder = "true"
+    nodes.push(chip)
+  }
+  for (const tag of selectedTags) {
+    const chip = el("button", "filter-chip", `#${tag} ×`)
+    chip.dataset.filterTag = tag
+    nodes.push(chip)
+  }
+  if (selectedTags.length >= 2) {
+    const toggle = el("button", "filter-mode",
+      tagMode === "any" ? "Match: Any tag" : "Match: All tags")
+    toggle.dataset.toggleTagMode = "true"
+    nodes.push(toggle)
+  }
+  const clear = el("button", "filter-clear", "Clear filters")
+  clear.dataset.clearFilters = "true"
+  nodes.push(clear)
+  bar.replaceChildren(...nodes)
+}
+
+export function renderSwatches(containerId, selected) {
+  const container = document.getElementById(containerId)
+  container.replaceChildren(...COLORS.map(color => {
+    const btn = el("button", "swatch-btn " + colorClass(color))
+    btn.type = "button"
+    btn.dataset.swatch = color
+    btn.setAttribute("aria-label", color)
+    btn.setAttribute("aria-pressed", String(color === selected))
+    return btn
+  }))
 }
 
 export function renderList(rows, selected) {
@@ -80,6 +265,30 @@ export function renderList(rows, selected) {
     const info = el("span", "row meta")
     info.append(el("span", "", row.status), el("span", "owner", name(row.assignee) || "Unassigned"))
     button.append(header, el("span", "subject", row.title), info)
+
+    const badges = []
+    if (row.cycleNumber != null) {
+      badges.push(el("span", "badge-chip cycle-chip", `C${row.cycleNumber}`))
+    }
+    if (row.folderName) {
+      const chip = el("span", "badge-chip " + colorClass(row.folderColor))
+      chip.append(el("span", "badge-dot"), row.folderName)
+      badges.push(chip)
+    }
+    const rowTags = row.tags ?? []
+    for (const tag of rowTags.slice(0, 3)) {
+      const chip = el("span", "badge-chip " + colorClass(tag.color))
+      chip.append(el("span", "badge-dot"), tag.name)
+      badges.push(chip)
+    }
+    if (rowTags.length > 3) {
+      badges.push(el("span", "badge-chip", `+${rowTags.length - 3}`))
+    }
+    if (badges.length) {
+      const strip = el("span", "row-badges")
+      strip.append(...badges)
+      button.append(strip)
+    }
     return button
   }))
 }
@@ -121,7 +330,7 @@ function attachment(item) {
   return el("div", "entry", item.title || item.url)
 }
 
-function properties(ticket) {
+function properties(ticket, { cycles = [], folders = [], editable = false } = {}) {
   const props = el("dl")
   function add(label, ...contents) {
     const value = el("dd")
@@ -132,8 +341,108 @@ function properties(ticket) {
   add("Status", marker(ticket.status), name(ticket.status))
   add("Priority", ["None", "Urgent", "High", "Medium", "Low"][Number(priority)] ?? priority)
   add("Assignee", name(ticket.assignee) || "Unassigned")
+
+  // Cycle property
+  if (editable) {
+    const select = el("select", "prop-select")
+    select.setAttribute("aria-label", "Cycle")
+    select.dataset.assignCycle = ticket.id
+    const none = document.createElement("option")
+    none.value = ""
+    none.textContent = "No cycle"
+    select.append(none)
+    for (const c of cycles) {
+      const opt = document.createElement("option")
+      opt.value = c.id
+      opt.textContent = `#${c.number} ${c.name} (${c.status})`
+      if (ticket.cycle?.id === c.id) opt.selected = true
+      select.append(opt)
+    }
+    const items = [select]
+    if (ticket.cycle) {
+      const jump = el("button", "prop-link", "Filter")
+      jump.type = "button"
+      jump.dataset.cycle = ticket.cycle.id
+      items.push(jump)
+    }
+    add("Cycle", ...items)
+  } else if (ticket.cycle) {
+    const badge = el("span", "label", `#${ticket.cycle.number} ${ticket.cycle.name}`)
+    add("Cycle", badge)
+  }
+
+  // Folder property
+  if (editable) {
+    const select = el("select", "prop-select")
+    select.setAttribute("aria-label", "Folder")
+    select.dataset.assignFolder = ticket.id
+    const none = document.createElement("option")
+    none.value = ""
+    none.textContent = "No folder"
+    select.append(none)
+    for (const f of folders) {
+      const opt = document.createElement("option")
+      opt.value = f.id
+      opt.textContent = f.name
+      if (ticket.folder?.id === f.id) opt.selected = true
+      select.append(opt)
+    }
+    const items = []
+    if (ticket.folder) items.push(folderIcon(ticket.folder.color))
+    items.push(select)
+    if (ticket.folder) {
+      const jump = el("button", "prop-link", "Filter")
+      jump.type = "button"
+      jump.dataset.folder = ticket.folder.id
+      items.push(jump)
+    }
+    add("Folder", ...items)
+  } else if (ticket.folder) {
+    add("Folder", folderIcon(ticket.folder.color), el("span", "", ticket.folder.name))
+  }
+
   if (ticket.project) add("Project", name(ticket.project))
-  if (ticket.labels?.length) add("Labels", ...ticket.labels.map(label => el("span", "label", label)))
+
+  // Unified Tags property (Linear labels + custom Leisure tags)
+  const tagList = ticket.tags ?? (ticket.labels ?? []).map(label => ({
+    name: label, color: "slate", source: "linear",
+  }))
+  if (tagList.length || editable) {
+    const chips = tagList.map(tag => {
+      const chip = el("span", "tag-chip " + colorClass(tag.color))
+      if (tag.source === "linear") chip.title = "Synced from Linear"
+      const filterBtn = el("button", "tag-chip-btn")
+      filterBtn.type = "button"
+      filterBtn.dataset.filterTag = tag.name
+      filterBtn.append(el("span", "badge-dot"), tag.name)
+      chip.append(filterBtn)
+      if (editable && tag.source !== "linear") {
+        const remove = el("button", "tag-remove", "×")
+        remove.type = "button"
+        remove.dataset.removeTag = tag.name
+        remove.dataset.ticketId = ticket.id
+        remove.setAttribute("aria-label", "Remove tag " + tag.name)
+        chip.append(remove)
+      }
+      return chip
+    })
+    if (editable) {
+      const form = el("form", "tag-add-form")
+      form.dataset.addTagForm = ticket.id
+      const input = el("input", "tag-input")
+      input.setAttribute("list", "tag-suggestions")
+      input.setAttribute("aria-label", "Add tag")
+      input.placeholder = "Add tag…"
+      input.maxLength = 48
+      input.autocomplete = "off"
+      const btn = el("button", "tag-add-btn", "Add")
+      btn.type = "submit"
+      form.append(input, btn)
+      chips.push(form)
+    }
+    add("Tags", ...chips)
+  }
+
   if (ticket.parentId) add("Parent", ticketLink(ticket.parentId))
   const duplicate = ticket.relations?.duplicateOf
   if (duplicate) add("Duplicate of", ticketLink(duplicate.id, duplicate.title))
@@ -159,7 +468,7 @@ function history(entry) {
   return line
 }
 
-export function renderDetail(ticket) {
+export function renderDetail(ticket, context = {}) {
   const detail = document.getElementById("detail")
   detail.scrollTop = 0
   if (!ticket) {
@@ -179,7 +488,7 @@ export function renderDetail(ticket) {
   if (ticketId.test(ticket.id)) {
     header.append(external("Open in Linear", linearBase + ticket.id))
   }
-  paper.append(header, el("h2", "", ticket.title), properties(ticket),
+  paper.append(header, el("h2", "", ticket.title), properties(ticket, context),
     el("div", "prose description", ticket.description || "No description."))
 
   function section(title, rows, render, open = false) {

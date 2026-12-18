@@ -17,6 +17,7 @@ const local = openLedger(dir, true)
 const rows = Array.from({ length: 54 }, (_, n) => sample(n + 1))
 rows.push(sample(101, {
   title: "Review the example project", assignee: "Ada", project: "Editor",
+  labels: ["LinearSync"],
   description: "Test the workflow. <img src=x onerror=alert(1)>",
   attachments: [
     { title: "Test pull", url: "https://github.com/example-org/example-project/pull/1?test" },
@@ -79,6 +80,61 @@ try {
   await expect(detail.getByRole("heading")).toHaveText("Offline notebook 90")
   await page.reload()
   await expect(page.locator("#list button")).toHaveCount(50)
+
+  // Cycles, Folders and unified Tags UI workflow
+  await page.getByRole("button", { name: "New cycle" }).click()
+  const cycleModal = page.locator("#cycle-dialog")
+  await expect(cycleModal).toBeVisible()
+  await cycleModal.getByLabel("Name").fill("Winter Sprint")
+  await cycleModal.getByLabel("Start date").fill("2026-12-01")
+  await cycleModal.getByLabel("End date").fill("2026-12-31")
+  await cycleModal.getByRole("button", { name: "Create cycle" }).click()
+  await expect(page.locator("#cycles-nav")).toContainText("Winter Sprint")
+
+  await page.getByRole("button", { name: "New cycle" }).click()
+  await cycleModal.getByLabel("Name").fill("Next Sprint")
+  await cycleModal.getByLabel("Start date").fill("2027-01-01")
+  await cycleModal.getByLabel("End date").fill("2027-01-14")
+  await cycleModal.getByRole("button", { name: "Create cycle" }).click()
+  await expect(page.locator("#cycles-nav")).toContainText("Next Sprint")
+
+  await page.getByRole("button", { name: "New folder" }).click()
+  const folderModal = page.locator("#folder-dialog")
+  await expect(folderModal).toBeVisible()
+  await folderModal.getByLabel("Name").fill("Platform")
+  await folderModal.getByRole("button", { name: "teal" }).click()
+  await folderModal.getByRole("button", { name: "Create folder" }).click()
+  await expect(page.locator("#folders-nav")).toContainText("Platform")
+
+  // Assign AQU-101 to Cycle, Folder and add a custom tag
+  await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
+  await detail.getByLabel("Cycle").selectOption({ label: "#1 Winter Sprint (active)" })
+  await detail.getByLabel("Folder").selectOption({ label: "Platform" })
+  await detail.getByLabel("Add tag").fill("urgent")
+  await detail.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(detail).toContainText("urgent")
+  await expect(detail).toContainText("LinearSync")
+
+  // Filter by Cycle and roll over incomplete ticket into Next Sprint
+  await page.locator("#cycles-nav").getByRole("button", { name: /Winter Sprint/ }).click()
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await expect(page.locator("#context-bar")).toContainText("0/1 done (0%)")
+  await page.locator("#context-bar").getByRole("button", { name: "Roll over" }).click()
+  await page.locator("#rollover-dialog").getByRole("button", { name: "Roll over" }).click()
+  await expect(page.locator("#heading")).toHaveText("Next Sprint")
+  await expect(page.locator("#list button")).toHaveCount(1)
+
+  // Filter by Folder and unified Tags (Linear label + custom tag)
+  await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
+  await page.locator("#folders-nav").getByRole("button", { name: /Platform/ }).click()
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await page.locator("#tags-nav").getByRole("button", { name: /LinearSync/ }).click()
+  await page.locator("#tags-nav").getByRole("button", { name: /urgent/ }).click()
+  await expect(page.locator("#filter-bar")).toContainText("Match: All tags")
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
+  await expect(page.locator("#list button")).toHaveCount(50)
+
   await page.setViewportSize({ width: 375, height: 740 })
   await page.locator("#list button").first().click()
   await expect(detail.getByRole("heading")).toBeVisible()

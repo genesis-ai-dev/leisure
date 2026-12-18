@@ -1,6 +1,5 @@
 import { auth } from "./deployment.mjs"
 import { decisionsBase } from "./web/site.mjs"
-import { pageOf } from "./page.mjs"
 import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { createServer } from "node:http"
@@ -8,7 +7,12 @@ import { once } from "node:events"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { comparison, read } from "./client.mjs"
-import { download, home, install, matches, memoryReplica, openLedger, origin } from "./local.mjs"
+import {
+  download, home, indexRows, install, matches, memoryReplica, openLedger, origin,
+} from "./local.mjs"
+import {
+  enrichTicket, filterAndPage, handleOrgAction, loadOrgState, summarizeRow,
+} from "./organize.mjs"
 
 const assets = new Map([
   ["/", ["index.html", "text/html"]],
@@ -36,17 +40,19 @@ export function decisions() {
   return index
 }
 
-function browse(db, { query = "", lane = "All tickets", offset = 0 }) {
-  if (typeof query !== "string" || query.length > 512 ||
+async function browse(db, {
+  query = "", lane = "All tickets", cycleId = "", folderId = "",
+  tags = [], tagMode = "all", offset = 0,
+}) {
+  if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid search")
-  const found = query.trim() ? matches(db, query)
-    : db.prepare("SELECT number,status,archived FROM tickets ORDER BY number DESC").all()
-  const { numbers, ...page } = pageOf(found, lane, offset)
-  const rows = numbers.map(number => {
-    const { id, title, status, archivedAt, updatedAt, assignee } =
-      read(db, "brief", String(number)).result
-    return { id, title, status, archivedAt, updatedAt, assignee }
+  const found = query.trim() ? matches(db, query) : indexRows(db)
+  const org = await loadOrgState(db)
+  const { numbers, ...page } = filterAndPage(found, org, {
+    lane, cycleId, folderId, tags, tagMode, offset,
   })
+  const rows = numbers.map(number =>
+    summarizeRow(read(db, "brief", String(number)).result, org))
   return { ...page, rows }
 }
 
@@ -144,7 +150,10 @@ async function input(req) {
 }
 
 export async function explorer({ dir = home, account = false, request = fetch } = {}) {
-  if (!account) openLedger(dir).close()
+  if (!account) {
+    openLedger(dir).close()
+    openLedger(dir, true).close()
+  }
   const session = account ? accountSession(request) : null
   const key = randomBytes(32).toString("hex")
   const adrs = decisions()
@@ -186,7 +195,23 @@ export async function explorer({ dir = home, account = false, request = fetch } 
         await session.clear()
         return reply(200)
       }
-      if (!["/list", "/brief"].includes(req.url)) return reply(404)
+      const orgRoutes = ["/cycles", "/folders", "/tags", "/ticket"]
+      if (!["/list", "/brief", ...orgRoutes].includes(req.url)) return reply(404)
+      if (orgRoutes.includes(req.url)) {
+        if (session) return reply(403, { error: "Read-only account session" })
+        const db = openLedger(dir, true)
+        try {
+          db.exec("BEGIN IMMEDIATE")
+          const result = await handleOrgAction(db, req.url, data)
+          db.exec("COMMIT")
+          return reply(200, result)
+        } catch (err) {
+          if (db.isTransaction) db.exec("ROLLBACK")
+          return reply(err.status ?? 400, { error: err.message })
+        } finally {
+          db.close()
+        }
+      }
       const granted = await session?.authorize(data.refresh === true)
       if (session && !granted) return reply(401, { account: true })
       const db = session ? granted.db : openLedger(dir)
@@ -196,7 +221,11 @@ export async function explorer({ dir = home, account = false, request = fetch } 
         if (data.digest && data.digest !== snapshot.digest) return reply(409)
         if (req.url === "/brief") {
           const { result } = read(db, "brief", data.id)
-          return reply(200, { ...result, decisions: adrs.get(result.id) ?? [] })
+          const org = await loadOrgState(db)
+          return reply(200, {
+            ...enrichTicket(result, org),
+            decisions: adrs.get(result.id) ?? [],
+          })
         }
         let check
         if (!session) {
@@ -205,14 +234,14 @@ export async function explorer({ dir = home, account = false, request = fetch } 
             check = { checked, stale, flags: flags.length }
           } catch { /* A reader without a monitor has only a capture time. */ }
         }
-        return reply(200, { ...browse(db, data), snapshot, check, account,
-          changed: granted?.changed })
+        return reply(200, { ...await browse(db, data), snapshot, check, account,
+          editable: !session, changed: granted?.changed })
       } finally {
         if (db.isTransaction) db.exec("ROLLBACK")
         if (!session) db.close()
       }
-    } catch {
-      reply(400)
+    } catch (err) {
+      reply(err?.status ?? 400, { error: err?.message })
     }
   })
   server.on("close", () => {

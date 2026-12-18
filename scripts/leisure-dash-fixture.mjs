@@ -9,7 +9,10 @@ function localD1(db) {
     prepare(sql) {
       const stmt = db.prepare(sql)
       const bind = (...args) => ({
-        bind, first: () => stmt.get(...args), all: () => ({ results: stmt.all(...args) }),
+        bind,
+        first: () => stmt.get(...args),
+        all: () => ({ results: stmt.all(...args) }),
+        run: () => stmt.run(...args),
       })
       return bind()
     },
