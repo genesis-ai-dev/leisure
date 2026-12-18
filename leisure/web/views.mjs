@@ -2,6 +2,11 @@ import { decisionsBase, project, linearBase } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
+export const STATUSES = [
+  "Triage", "Backlog", "Todo", "Dispatched", "Fixed", "Ready for QA",
+  "Awaiting Deployment", "Deployed", "Done", "Canceled", "Duplicate",
+]
+export const PRIORITIES = ["None", "Urgent", "High", "Medium", "Low"]
 
 function name(value) {
   return String(value?.name ?? value?.displayName ?? value?.value ?? value ?? "")
@@ -470,6 +475,7 @@ export function renderList(rows, selected) {
     if (row.id === selected) button.setAttribute("aria-current", "true")
     const header = el("span", "row")
     header.append(marker(row.status), el("span", "number", row.id))
+    if (row.source === "leisure") header.append(el("span", "local-badge", "Leisure"))
     if (row.archivedAt) header.append(el("span", "archived", "Archived"))
     header.append(date(row.updatedAt, true))
     const info = el("span", "row meta")
@@ -547,9 +553,38 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
     value.append(...contents)
     props.append(el("dt", "", label), value)
   }
+  const isLocal = ticket.source === "leisure"
   const priority = name(ticket.priority)
-  add("Status", marker(ticket.status), name(ticket.status))
-  add("Priority", ["None", "Urgent", "High", "Medium", "Low"][Number(priority)] ?? priority)
+  const priorityNum = Number.isInteger(Number(priority)) && Number(priority) >= 0 && Number(priority) < PRIORITIES.length
+    ? Number(priority) : 0
+  if (editable && isLocal) {
+    const statusSelect = el("select", "prop-select")
+    statusSelect.setAttribute("aria-label", "Status")
+    statusSelect.dataset.setStatus = ticket.id
+    for (const s of STATUSES) {
+      const opt = document.createElement("option")
+      opt.value = s
+      opt.textContent = s
+      if (s === name(ticket.status)) opt.selected = true
+      statusSelect.append(opt)
+    }
+    add("Status", marker(ticket.status), statusSelect)
+
+    const prioSelect = el("select", "prop-select")
+    prioSelect.setAttribute("aria-label", "Priority")
+    prioSelect.dataset.setPriority = ticket.id
+    PRIORITIES.forEach((label, idx) => {
+      const opt = document.createElement("option")
+      opt.value = String(idx)
+      opt.textContent = label
+      if (idx === priorityNum) opt.selected = true
+      prioSelect.append(opt)
+    })
+    add("Priority", prioSelect)
+  } else {
+    add("Status", marker(ticket.status), name(ticket.status))
+    add("Priority", PRIORITIES[Number(priority)] ?? priority)
+  }
   add("Assignee", name(ticket.assignee) || "Unassigned")
 
   // Cycle property
@@ -704,10 +739,28 @@ export function renderDetail(ticket, context = {}) {
     return
   }
   const paper = el("div", "paper")
+  const isLocal = ticket.source === "leisure"
   const header = el("div", "row byline")
   header.append(el("span", "number", ticket.id))
+  if (isLocal) header.append(el("span", "local-badge", "Leisure"))
   if (ticket.archivedAt) header.append(el("span", "archived", "Archived"))
-  if (ticketId.test(ticket.id)) {
+  if (isLocal && context.editable) {
+    const actions = el("div", "byline-actions")
+    const editBtn = el("button", "mini-btn", "Edit")
+    editBtn.type = "button"
+    editBtn.dataset.editTicket = ticket.id
+    const archiveBtn = el("button", "mini-btn", ticket.archivedAt ? "Unarchive" : "Archive")
+    archiveBtn.type = "button"
+    archiveBtn.dataset.toggleArchiveTicket = ticket.id
+    archiveBtn.dataset.archived = String(!!ticket.archivedAt)
+    const confirming = context.confirmDeleteTicket === ticket.id
+    const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+      confirming ? "Confirm delete" : "Delete")
+    delBtn.type = "button"
+    delBtn.dataset.deleteTicket = ticket.id
+    actions.append(editBtn, archiveBtn, delBtn)
+    header.append(actions)
+  } else if (!isLocal && ticketId.test(ticket.id)) {
     header.append(external("Open in Linear", linearBase + ticket.id))
   }
   paper.append(header, el("h2", "", ticket.title), properties(ticket, context),
@@ -734,7 +787,28 @@ export function renderDetail(ticket, context = {}) {
     entry.append(el("strong", "", item.title), prose("prose", item.content))
     return entry
   })
-  section("Comments", ticket.comments, discussion, true)
+  if (isLocal && context.editable) {
+    const fold = el("details")
+    fold.open = true
+    const comments = ticket.comments ?? []
+    const summary = el("summary", "", "Comments")
+    summary.append(el("span", "total", comments.length))
+    fold.append(summary, ...comments.map(discussion))
+    const form = el("form", "comment-form")
+    form.dataset.addCommentForm = ticket.id
+    const textarea = el("textarea", "comment-input")
+    textarea.rows = 3
+    textarea.maxLength = 16000
+    textarea.placeholder = "Add a comment in Markdown…"
+    textarea.setAttribute("aria-label", "Add comment")
+    const submit = el("button", "mini-btn comment-submit", "Post comment")
+    submit.type = "submit"
+    form.append(textarea, submit)
+    fold.append(form)
+    paper.append(fold)
+  } else {
+    section("Comments", ticket.comments, discussion, true)
+  }
   section("Status history", ticket.stateHistory, history)
   detail.replaceChildren(paper)
 }

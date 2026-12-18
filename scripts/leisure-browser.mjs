@@ -225,6 +225,48 @@ try {
   await expect(page.locator("#cycles-nav").getByRole("button", { name: /Winter Sprint/ }))
     .toContainText("0/1")
 
+  // Create a native Leisure ticket (AQU-102), preview Markdown, edit, comment, and delete
+  await page.getByRole("button", { name: "+ New ticket" }).click()
+  const ticketModal = page.locator("#ticket-dialog")
+  await expect(ticketModal).toBeVisible()
+  await ticketModal.getByLabel("Title").fill("Ship native Leisure tickets")
+  await ticketModal.getByLabel("Description (Markdown)").fill("Create **custom** tickets with `AQU-###` IDs.")
+  await ticketModal.getByRole("tab", { name: "Preview" }).click()
+  await expect(ticketModal.locator("#ticket-desc-preview strong")).toHaveText("custom")
+  await ticketModal.getByRole("tab", { name: "Write" }).click()
+  await ticketModal.getByLabel("Status").selectOption("Todo")
+  await ticketModal.getByLabel("Priority").selectOption("2")
+  await ticketModal.getByLabel("Assignee").fill("Matt")
+  await ticketModal.getByLabel("Tags").fill("roadmap")
+  await ticketModal.getByRole("button", { name: "Create ticket" }).click()
+
+  await expect(page.locator("#status")).toContainText("Created AQU-102.")
+  await expect(detail.locator(".byline .number")).toHaveText("AQU-102")
+  await expect(detail.locator(".byline .local-badge")).toHaveText("Leisure")
+  await expect(detail.getByRole("link", { name: "Open in Linear" })).toHaveCount(0)
+  await expect(detail.getByRole("heading")).toHaveText("Ship native Leisure tickets")
+  await expect(detail.locator(".description strong")).toHaveText("custom")
+  await expect(detail.locator(".description code")).toHaveText("AQU-###")
+
+  // Inline status update and Markdown comment on AQU-102
+  await detail.getByLabel("Status").selectOption("Dispatched")
+  await expect(detail.getByLabel("Status")).toHaveValue("Dispatched")
+  await detail.getByLabel("Add comment").fill("First **native** comment.")
+  await detail.getByRole("button", { name: "Post comment" }).click()
+  await expect(detail.locator(".entry .prose strong")).toHaveText("native")
+
+  // Edit title via modal, then delete with two-step confirm
+  await detail.getByRole("button", { name: "Edit" }).click()
+  await expect(ticketModal).toBeVisible()
+  await ticketModal.getByLabel("Title").fill("Ship native Leisure tickets v2")
+  await ticketModal.getByRole("button", { name: "Save changes" }).click()
+  await expect(detail.getByRole("heading")).toHaveText("Ship native Leisure tickets v2")
+
+  await detail.getByRole("button", { name: "Delete" }).click()
+  await detail.getByRole("button", { name: "Confirm delete" }).click()
+  await expect(page.locator("#status")).toContainText("Deleted AQU-102.")
+  await expect(detail.locator(".byline .number")).toHaveText("AQU-101")
+
   await page.setViewportSize({ width: 375, height: 740 })
   await page.locator("#list button").first().click()
   await expect(detail.getByRole("heading")).toBeVisible()

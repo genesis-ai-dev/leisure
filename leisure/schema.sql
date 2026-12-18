@@ -77,3 +77,17 @@ CREATE TABLE IF NOT EXISTS ticket_tags (
 CREATE INDEX IF NOT EXISTS idx_ticket_cycles_cycle ON ticket_cycles(cycle_id);
 CREATE INDEX IF NOT EXISTS idx_ticket_folders_folder ON ticket_folders(folder_id);
 CREATE INDEX IF NOT EXISTS idx_ticket_tags_tag ON ticket_tags(tag);
+
+-- Tickets created directly in Leisure (using AQU-### numbering).
+-- Stored separately from mirrored Linear snapshots so they survive syncs.
+CREATE TABLE IF NOT EXISTS local_tickets (
+  uuid TEXT PRIMARY KEY,
+  number INTEGER NOT NULL UNIQUE CHECK (number > 0),
+  status TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_local_tickets_number ON local_tickets(number DESC);

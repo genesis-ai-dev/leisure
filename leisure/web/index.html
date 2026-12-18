@@ -60,6 +60,62 @@
       <button id="cancel" type="button">Cancel</button>
     </form>
   </dialog>
+  <dialog id="ticket-dialog" class="org-dialog ticket-dialog" aria-labelledby="ticket-dialog-title">
+    <form id="ticket-form">
+      <h2 id="ticket-dialog-title">New ticket</h2>
+      <input id="ticket-uuid" type="hidden">
+      <label>Title
+        <input id="ticket-title" required maxlength="200" placeholder="Short summary" autocomplete="off">
+      </label>
+      <div class="field-head">
+        <label for="ticket-desc">Description (Markdown)</label>
+        <div class="md-tabs" role="tablist" aria-label="Description mode">
+          <button id="ticket-desc-write" type="button" role="tab" data-desc-tab="write" aria-selected="true">Write</button>
+          <button id="ticket-desc-preview-tab" type="button" role="tab" data-desc-tab="preview" aria-selected="false">Preview</button>
+        </div>
+      </div>
+      <textarea id="ticket-desc" rows="6" maxlength="32000" placeholder="Write details in Markdown…"></textarea>
+      <div id="ticket-desc-preview" class="prose desc-preview" hidden></div>
+      <div class="field-grid">
+        <label>Status
+          <select id="ticket-status"></select>
+        </label>
+        <label>Priority
+          <select id="ticket-priority">
+            <option value="0">None</option>
+            <option value="1">Urgent</option>
+            <option value="2">High</option>
+            <option value="3">Medium</option>
+            <option value="4">Low</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-grid">
+        <label>Assignee
+          <input id="ticket-assignee" maxlength="100" placeholder="Optional" autocomplete="off">
+        </label>
+        <label>Project
+          <input id="ticket-project" maxlength="100" placeholder="Optional" autocomplete="off">
+        </label>
+      </div>
+      <div class="field-grid">
+        <label>Cycle
+          <select id="ticket-cycle"></select>
+        </label>
+        <label>Folder
+          <select id="ticket-folder"></select>
+        </label>
+      </div>
+      <label id="ticket-tags-field">Tags
+        <input id="ticket-tags" maxlength="300" placeholder="Comma-separated, e.g. urgent, backend" autocomplete="off">
+      </label>
+      <p id="ticket-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="ticket-save" type="submit">Create ticket</button>
+        <button id="ticket-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="cycle-dialog" class="org-dialog" aria-labelledby="cycle-dialog-title">
     <form id="cycle-form">
       <h2 id="cycle-dialog-title">New cycle</h2>
@@ -202,7 +258,10 @@
       <div class="list-head">
         <h1 id="heading">All tickets</h1>
         <span id="count"></span>
-        <span class="keys"><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
+        <span class="list-head-right">
+          <span class="keys"><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
+          <button id="new-ticket" class="new-ticket-btn" title="New ticket (C)" hidden>+ New ticket</button>
+        </span>
       </div>
       <div id="context-bar" class="context-bar" hidden></div>
       <div id="filter-bar" class="filter-bar" hidden></div>

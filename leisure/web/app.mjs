@@ -1,12 +1,14 @@
 import { site } from "./site.mjs"
+import { renderMarkdown } from "./markdown.mjs"
 import {
-  renderContextBar, renderCycles, renderDetail, renderFilterBar,
+  STATUSES, renderContextBar, renderCycles, renderDetail, renderFilterBar,
   renderFolders, renderLanes, renderList, renderManagePanel, renderSwatches, renderTags,
 } from "./views.mjs"
 
 const el = id => document.getElementById(id)
 const search = el("search")
 const dialog = el("signin")
+const ticketDialog = el("ticket-dialog")
 const cycleDialog = el("cycle-dialog")
 const rolloverDialog = el("rollover-dialog")
 const folderDialog = el("folder-dialog")
@@ -21,14 +23,14 @@ if (key) sessionStorage.setItem("launch", key)
 
 let lane = "All tickets", cycleId = "", folderId = "", selectedTags = [], tagMode = "all"
 let cycles = [], folders = [], tags = [], editable = false
-let rows = [], selected, digest
+let rows = [], selected, currentTicket = null, digest
 let listing = 0, reading = 0, account = hosted, signedIn = false, timer
 let freshness, loadedQuery, idle
 let folderColor = "pine", tagColor = "slate", rolloverFromId = ""
-let manageTab = "cycles", manageTagFilter = "", confirmDeleteKey = ""
+let manageTab = "cycles", manageTagFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
 
 const ORG_BUTTON_IDS = [
-  "new-cycle", "new-folder", "new-tag",
+  "new-ticket", "new-cycle", "new-folder", "new-tag",
   "manage-cycles", "manage-folders", "manage-tags",
 ]
 
@@ -58,10 +60,11 @@ async function api(path, data = {}) {
 }
 
 function closeOrgDialogs() {
-  for (const d of [cycleDialog, rolloverDialog, folderDialog, tagDialog, manageDialog]) {
+  for (const d of [ticketDialog, cycleDialog, rolloverDialog, folderDialog, tagDialog, manageDialog]) {
     if (d.open) d.close()
   }
   confirmDeleteKey = ""
+  confirmDeleteTicketId = ""
 }
 
 function signIn(message = "") {
@@ -83,6 +86,8 @@ function clear() {
   tags = []
   editable = false
   selected = digest = freshness = null
+  currentTicket = null
+  confirmDeleteTicketId = ""
   signedIn = false
   lane = "All tickets"
   cycleId = ""
@@ -142,6 +147,7 @@ function showFreshness() {
 async function select(id, open = true) {
   const version = ++reading
   selected = id
+  confirmDeleteTicketId = ""
   document.body.dataset.detail = String(open)
   el("list").querySelector("[aria-current]")?.removeAttribute("aria-current")
   const row = Array.from(el("list").children).find(item => item.dataset.id === id)
@@ -150,16 +156,19 @@ async function select(id, open = true) {
     row.scrollIntoView({ block: "nearest" })
   }
   if (!id) {
+    currentTicket = null
     return renderDetail(null)
   }
   el("detail").textContent = "Loading ticket…"
   try {
     const ticket = await api("brief", { id, digest })
     if (version !== reading) return
-    renderDetail(ticket, { cycles, folders, editable })
+    currentTicket = ticket
+    renderDetail(ticket, { cycles, folders, editable, confirmDeleteTicket: confirmDeleteTicketId })
     el("status").textContent = ""
   } catch (error) {
     if (version !== reading) return
+    currentTicket = null
     renderDetail(null)
     problem(error)
   }
@@ -249,6 +258,85 @@ function toggleTagFilter(tagName) {
   loadedQuery = undefined
   document.body.dataset.detail = "false"
   void load()
+}
+
+function setTicketDescMode(mode) {
+  const isPreview = mode === "preview"
+  el("ticket-desc-write").setAttribute("aria-selected", String(!isPreview))
+  el("ticket-desc-preview-tab").setAttribute("aria-selected", String(isPreview))
+  const textarea = el("ticket-desc")
+  const preview = el("ticket-desc-preview")
+  textarea.hidden = isPreview
+  preview.hidden = !isPreview
+  if (isPreview) {
+    const raw = textarea.value
+    if (raw.trim()) {
+      preview.classList.remove("empty-prose")
+      preview.replaceChildren(renderMarkdown(raw))
+    } else {
+      preview.classList.add("empty-prose")
+      preview.textContent = "Nothing to preview."
+    }
+  }
+}
+
+function openTicketModal(ticket = null) {
+  const editing = !!ticket
+  el("ticket-error").textContent = ""
+  el("ticket-uuid").value = ticket?.uuid ?? ""
+  el("ticket-dialog-title").textContent = editing ? `Edit ${ticket.id}` : "New ticket"
+  el("ticket-save").textContent = editing ? "Save changes" : "Create ticket"
+  el("ticket-title").value = ticket?.title ?? ""
+  el("ticket-desc").value = ticket?.description ?? ""
+  setTicketDescMode("write")
+
+  const statusSelect = el("ticket-status")
+  const defaultStatus = editing
+    ? ticket.status
+    : (STATUSES.includes(lane) ? lane : "Todo")
+  statusSelect.replaceChildren(...STATUSES.map(s => {
+    const opt = document.createElement("option")
+    opt.value = s
+    opt.textContent = s
+    if (s === defaultStatus) opt.selected = true
+    return opt
+  }))
+
+  const prioVal = ticket?.priority?.value ?? ticket?.priority ?? 0
+  el("ticket-priority").value = String(Number.isInteger(Number(prioVal)) ? Number(prioVal) : 0)
+  el("ticket-assignee").value = ticket?.assignee ?? ""
+  el("ticket-project").value = ticket?.project ?? ""
+
+  const cycleSelect = el("ticket-cycle")
+  const noCycle = document.createElement("option")
+  noCycle.value = ""
+  noCycle.textContent = "No cycle"
+  const activeCycle = editing ? (ticket.cycle?.id ?? "") : (cycleId && cycleId !== "none" ? cycleId : "")
+  cycleSelect.replaceChildren(noCycle, ...cycles.map(c => {
+    const opt = document.createElement("option")
+    opt.value = c.id
+    opt.textContent = `#${c.number} ${c.name} (${c.status})`
+    if (c.id === activeCycle) opt.selected = true
+    return opt
+  }))
+
+  const folderSelect = el("ticket-folder")
+  const noFolder = document.createElement("option")
+  noFolder.value = ""
+  noFolder.textContent = "No folder"
+  const activeFolder = editing ? (ticket.folder?.id ?? "") : (folderId && folderId !== "none" ? folderId : "")
+  folderSelect.replaceChildren(noFolder, ...folders.map(f => {
+    const opt = document.createElement("option")
+    opt.value = f.id
+    opt.textContent = f.name
+    if (f.id === activeFolder) opt.selected = true
+    return opt
+  }))
+
+  el("ticket-tags-field").hidden = editing
+  el("ticket-tags").value = ""
+  ticketDialog.showModal()
+  el("ticket-title").focus()
 }
 
 function openCycleModal(cycle = null) {
@@ -365,6 +453,7 @@ async function deleteTagByName(name) {
 
 el("refresh").onclick = () => load({ refresh: true })
 el("more").onclick = () => load({ more: true })
+el("new-ticket").onclick = () => openTicketModal()
 el("new-cycle").onclick = () => openCycleModal()
 el("new-folder").onclick = () => openFolderModal()
 el("new-tag").onclick = () => openTagModal()
@@ -463,6 +552,44 @@ el("filter-bar").onclick = event => {
 }
 
 el("workspace").addEventListener("click", async event => {
+  const editTicket = event.target.closest("[data-edit-ticket]")
+  if (editTicket) {
+    if (currentTicket && currentTicket.id === editTicket.dataset.editTicket) {
+      openTicketModal(currentTicket)
+    }
+    return
+  }
+  const toggleArchive = event.target.closest("[data-toggle-archive-ticket]")
+  if (toggleArchive) {
+    const id = toggleArchive.dataset.toggleArchiveTicket
+    const currentlyArchived = toggleArchive.dataset.archived === "true"
+    try {
+      await api("ticket", { action: "update", id, archived: !currentlyArchived })
+      await load({ preserve: true })
+      el("status").textContent = currentlyArchived ? `Restored ${id}.` : `Archived ${id}.`
+    } catch (error) { problem(error) }
+    return
+  }
+  const delTicket = event.target.closest("[data-delete-ticket]")
+  if (delTicket) {
+    const id = delTicket.dataset.deleteTicket
+    if (confirmDeleteTicketId !== id) {
+      confirmDeleteTicketId = id
+      if (currentTicket) {
+        renderDetail(currentTicket, { cycles, folders, editable, confirmDeleteTicket: confirmDeleteTicketId })
+      }
+      return
+    }
+    try {
+      await api("ticket", { action: "delete", id })
+      confirmDeleteTicketId = ""
+      selected = null
+      currentTicket = null
+      await load()
+      el("status").textContent = `Deleted ${id}.`
+    } catch (error) { problem(error) }
+    return
+  }
   const removeTag = event.target.closest("[data-remove-tag]")
   if (removeTag) {
     try {
@@ -492,6 +619,26 @@ el("workspace").addEventListener("click", async event => {
 })
 
 el("detail").addEventListener("change", async event => {
+  const statusSelect = event.target.closest("[data-set-status]")
+  if (statusSelect) {
+    try {
+      await api("ticket", {
+        action: "update", id: statusSelect.dataset.setStatus, status: statusSelect.value,
+      })
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+    return
+  }
+  const prioSelect = event.target.closest("[data-set-priority]")
+  if (prioSelect) {
+    try {
+      await api("ticket", {
+        action: "update", id: prioSelect.dataset.setPriority, priority: Number(prioSelect.value),
+      })
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+    return
+  }
   const cycleSelect = event.target.closest("[data-assign-cycle]")
   if (cycleSelect) {
     try {
@@ -514,6 +661,19 @@ el("detail").addEventListener("change", async event => {
 })
 
 el("detail").addEventListener("submit", async event => {
+  const commentForm = event.target.closest("[data-add-comment-form]")
+  if (commentForm) {
+    event.preventDefault()
+    const input = commentForm.querySelector("textarea")
+    const body = input.value.trim()
+    if (!body) return
+    try {
+      await api("ticket", { action: "comment", id: commentForm.dataset.addCommentForm, body })
+      input.value = ""
+      await load({ preserve: true })
+    } catch (error) { problem(error) }
+    return
+  }
   const form = event.target.closest("[data-add-tag-form]")
   if (!form) return
   event.preventDefault()
@@ -528,6 +688,44 @@ el("detail").addEventListener("submit", async event => {
 })
 
 // Modal forms
+el("ticket-cancel").onclick = () => ticketDialog.close()
+el("ticket-desc-write").onclick = () => setTicketDescMode("write")
+el("ticket-desc-preview-tab").onclick = () => setTicketDescMode("preview")
+el("ticket-form").onsubmit = async event => {
+  event.preventDefault()
+  el("ticket-error").textContent = ""
+  const uuid = el("ticket-uuid").value
+  const payload = {
+    action: uuid ? "update" : "create",
+    ...(uuid ? { uuid } : {}),
+    title: el("ticket-title").value,
+    description: el("ticket-desc").value,
+    status: el("ticket-status").value,
+    priority: Number(el("ticket-priority").value),
+    assignee: el("ticket-assignee").value,
+    project: el("ticket-project").value,
+    cycleId: el("ticket-cycle").value || null,
+    folderId: el("ticket-folder").value || null,
+    ...(uuid ? {} : { tags: el("ticket-tags").value }),
+  }
+  try {
+    const saved = await api("ticket", payload)
+    ticketDialog.close()
+    if (!uuid && saved?.id) {
+      if (lane !== "All tickets" && lane !== saved.status) lane = "All tickets"
+      selected = saved.id
+      document.body.dataset.detail = "true"
+      await load({ preserve: true })
+      el("status").textContent = `Created ${saved.id}.`
+    } else {
+      await load({ preserve: true })
+      if (saved?.id) el("status").textContent = `Updated ${saved.id}.`
+    }
+  } catch (error) {
+    el("ticket-error").textContent = error.detail || (uuid ? "Could not update ticket." : "Could not create ticket.")
+  }
+}
+
 el("cycle-cancel").onclick = () => cycleDialog.close()
 el("cycle-form").onsubmit = async event => {
   event.preventDefault()
@@ -777,6 +975,9 @@ document.addEventListener("keydown", async event => {
     event.preventDefault()
     search.focus()
     search.select()
+  } else if ((event.key === "c" || event.key === "C") && event.target !== search && editable) {
+    event.preventDefault()
+    openTicketModal()
   } else if (event.key === "Escape") {
     if (document.body.dataset.detail === "true") el("back").click()
     else if (search.value) {

@@ -13,6 +13,10 @@ import {
   planExpiredRollover, removeTicketTag, rolloverCycle, rolloverExpiredCycles,
   setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
 } from "./organize.mjs"
+import {
+  addLocalComment, createLocalTicket, deleteLocalTicket, getLocalTicket,
+  localIndexRows, mergeIndexRows, searchLocalIndexRows, updateLocalTicket,
+} from "./tickets.mjs"
 
 const help = `Leisure · Linear ticket mirror with local organization
   aq open                  Explore the offline replica in your browser
@@ -26,6 +30,8 @@ const help = `Leisure · Linear ticket mirror with local organization
   aq status                Show the local snapshot and timestamp
   aq shadow                Show the last Linear comparison and release
   aq brief AQU-123         Show a ticket by ID, UUID or Linear URL
+  aq create <title>        Create a Leisure ticket (AQU-###)
+  aq ticket <action> ...   create, update, comment, delete Leisure tickets
   aq search voice rename   Search titles, descriptions, labels and comments
   aq list [status]         List tickets (filter by status, --cycle, --folder, --tag)
   aq next                  Preview eligible work without claiming it
@@ -35,12 +41,19 @@ const help = `Leisure · Linear ticket mirror with local organization
   aq folder <action> ...   create, rename, update, show, assign, unassign, delete
   aq tags                  List all tags (Linear labels + custom tags)
   aq tag <action> ...      add, remove, create, rename, update, delete
+  --status <status>        Ticket status (default: Todo)
+  --priority <0-4|name>    Ticket priority (None, Urgent, High, Medium, Low)
+  --assignee <name>        Ticket assignee
+  --project <name>         Ticket project
+  --title <text>           Updated ticket title
+  --author <name>          Comment author
+  --archive / --unarchive  Archive or unarchive a Leisure ticket
   --cycle <ref|none>       Filter list/search by cycle number, name, ID or "none"
   --folder <ref|none>      Filter list/search by folder name, ID or "none"
   --tag <name>             Filter list/search by tag (repeatable)
   --any-tag                Match tickets with any selected --tag (default: all)
   --start / --end          Cycle start/end dates (YYYY-MM-DD)
-  --description <text>     Optional cycle or folder description
+  --description <text>     Optional ticket, cycle or folder description
   --color <name>           Folder or tag color (pine, teal, amber, indigo, coral, plum, sage, slate)
   --files                  Also sync or verify private uploads
   --json                   Include full records and snapshot information
@@ -54,22 +67,104 @@ function show(result) {
 
 async function filteredTickets(db, { query = "", status = "", cycle, folder, tags = [], anyTag = false, limit = 20 }) {
   const org = await loadOrgState(db)
-  const items = query.trim() ? matches(db, query) : indexRows(db)
+  const linearItems = query.trim() ? matches(db, query) : indexRows(db)
+  const localItems = query.trim() ? await searchLocalIndexRows(db, query) : await localIndexRows(db)
+  const items = mergeIndexRows(linearItems, localItems)
   const cycleId = cycle ? (cycle === "none" ? "none" : findCycle(org.cycles, cycle).id) : ""
   const folderId = folder ? (folder === "none" ? "none" : findFolder(org.folders, folder).id) : ""
   const lane = status || "All tickets"
   const filtered = filterAndPage(items, org, {
     lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
   })
-  // Collect up to limit matching numbers (filterAndPage pages by 50)
-  const numbers = []
-  for (let offset = 0; offset < filtered.total && numbers.length < limit; offset += 50) {
+  // Collect up to limit matching items (filterAndPage pages by 50)
+  const picked = []
+  for (let offset = 0; offset < filtered.total && picked.length < limit; offset += 50) {
     const page = offset === 0 ? filtered : filterAndPage(items, org, {
       lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset,
     })
-    numbers.push(...page.numbers)
+    picked.push(...page.items)
   }
-  return numbers.slice(0, limit).map(n => enrichTicket(ticket(db, String(n)), org))
+  const results = []
+  for (const item of picked.slice(0, limit)) {
+    const record = item.source === "leisure"
+      ? await getLocalTicket(db, item.uuid)
+      : ticket(db, String(item.number))
+    if (record) results.push(enrichTicket(record, org))
+  }
+  return results
+}
+
+async function runTicketCli(cmd, args, values) {
+  const action = cmd === "create" ? "create" : (args[0] || "")
+  const rest = cmd === "create" ? args : args.slice(1)
+  if (!["create", "update", "comment", "delete"].includes(action)) {
+    throw new Error("Unknown ticket action. Use create, update, comment or delete.")
+  }
+  const db = openLedger(home, true)
+  try {
+    const org = await loadOrgState(db)
+    const resolveCycleId = ref => {
+      if (ref === undefined) return undefined
+      if (!ref || ref === "none") return null
+      return findCycle(org.cycles, ref).id
+    }
+    const resolveFolderId = ref => {
+      if (ref === undefined) return undefined
+      if (!ref || ref === "none") return null
+      return findFolder(org.folders, ref).id
+    }
+    if (action === "create") {
+      const title = values.title || rest.join(" ").trim()
+      const created = await createLocalTicket(db, {
+        title,
+        description: values.description ?? "",
+        status: values.status,
+        priority: values.priority,
+        assignee: values.assignee,
+        project: values.project,
+        cycleId: resolveCycleId(values.cycle),
+        folderId: resolveFolderId(values.folder),
+        tags: values.tag ?? [],
+      })
+      const enriched = enrichTicket(created, await loadOrgState(db))
+      return show(values.json ? JSON.stringify({ result: enriched }) : `Created ${enriched.id}  ${enriched.title}`)
+    }
+    if (action === "update") {
+      const id = rest[0]
+      if (!id) throw new Error("Specify a ticket ID")
+      const archived = values.archive ? true : values.unarchive ? false : undefined
+      const updated = await updateLocalTicket(db, {
+        id,
+        ...(values.title !== undefined ? { title: values.title } : {}),
+        ...(values.description !== undefined ? { description: values.description } : {}),
+        ...(values.status !== undefined ? { status: values.status } : {}),
+        ...(values.priority !== undefined ? { priority: values.priority } : {}),
+        ...(values.assignee !== undefined ? { assignee: values.assignee } : {}),
+        ...(values.project !== undefined ? { project: values.project } : {}),
+        ...(archived !== undefined ? { archived } : {}),
+        ...(values.cycle !== undefined ? { cycleId: resolveCycleId(values.cycle) } : {}),
+        ...(values.folder !== undefined ? { folderId: resolveFolderId(values.folder) } : {}),
+      })
+      const enriched = enrichTicket(updated, await loadOrgState(db))
+      return show(values.json ? JSON.stringify({ result: enriched }) : `Updated ${enriched.id}  ${enriched.title}`)
+    }
+    if (action === "comment") {
+      const [id, ...bodyParts] = rest
+      if (!id) throw new Error("Specify a ticket ID and comment text")
+      const res = await addLocalComment(db, {
+        id, body: bodyParts.join(" "), author: values.author,
+      })
+      return show(values.json ? JSON.stringify({ result: res }) : `Commented on ${res.id}`)
+    }
+    if (action === "delete") {
+      const id = rest[0]
+      if (!id) throw new Error("Specify a ticket ID")
+      const res = await deleteLocalTicket(db, id)
+      return show(values.json ? JSON.stringify({ result: res }) : `Deleted ${res.id}`)
+    }
+  } finally {
+    db.close()
+  }
 }
 
 async function autoRollover(db, isWrite = false) {
@@ -276,6 +371,14 @@ async function main() {
       folder: { type: "string" },
       tag: { type: "string", multiple: true },
       "any-tag": { type: "boolean" },
+      status: { type: "string" },
+      priority: { type: "string" },
+      assignee: { type: "string" },
+      project: { type: "string" },
+      title: { type: "string" },
+      author: { type: "string" },
+      archive: { type: "boolean" },
+      unarchive: { type: "boolean" },
       start: { type: "string" },
       end: { type: "string" },
       description: { type: "string" },
@@ -318,6 +421,9 @@ async function main() {
   if (["cycle", "cycles", "folder", "folders", "tag", "tags"].includes(cmd)) {
     return await runOrgCli(cmd, args, values, limit)
   }
+  if (cmd === "create" || cmd === "ticket") {
+    return await runTicketCli(cmd, args, values)
+  }
   if (!["sync","verify","status","shadow","brief","search","list","next"].includes(cmd)) {
     throw new Error("Unknown command. See aq help.")
   }
@@ -347,11 +453,14 @@ async function main() {
     db.exec("BEGIN")
     const hasOrgFilters = !!(values.cycle || values.folder || values.tag?.length)
     let info, result
-    if ((cmd === "list" || cmd === "search") && hasOrgFilters) {
+    if (cmd === "list" || cmd === "search") {
       info = meta(db)
       if (!info) throw new Error("Run aq sync first")
       if (cmd === "search" && !args.join(" ").trim()) {
         throw new Error("Supply search terms")
+      }
+      if (cmd === "list" && !hasOrgFilters && !args.join(" ").trim()) {
+        throw new Error("Supply search terms or a status")
       }
       result = await filteredTickets(db, {
         query: cmd === "search" ? args.join(" ") : "",
@@ -362,14 +471,20 @@ async function main() {
         anyTag: !!values["any-tag"],
         limit,
       })
+    } else if (cmd === "brief") {
+      info = meta(db)
+      if (!info) throw new Error("Run aq sync first")
+      const query = args.join(" ")
+      let record
+      try {
+        record = ticket(db, query)
+      } catch {
+        record = await getLocalTicket(db, query)
+      }
+      if (!record) throw new Error("No such ticket in the offline ledger")
+      result = enrichTicket(record, await loadOrgState(db))
     } else {
       ({ snapshot: info, result } = read(db, cmd, args.join(" "), limit))
-      if (cmd === "brief") {
-        result = enrichTicket(result, await loadOrgState(db))
-      } else if (cmd === "list" || cmd === "search") {
-        const org = await loadOrgState(db)
-        result = result.map(item => enrichTicket(item, org))
-      }
     }
     let formatted
     switch (cmd) {

@@ -18,7 +18,7 @@ svg {
   flex: none; width: 17px; height: 17px; fill: none;
   stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
 }
-button, input, select { font: inherit; color: inherit; background: none; border: none; padding: 0 }
+button, input, select, textarea { font: inherit; color: inherit; background: none; border: none; padding: 0 }
 button, summary, select { cursor: pointer }
 button { text-align: left }
 button:disabled { opacity: .5; cursor: wait }
@@ -151,7 +151,13 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .inbox { background: white }
 .list-head { padding: 15px 18px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
 h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
-.keys { font-size: 11px }
+.list-head-right { display: inline-flex; align-items: center; gap: 10px; margin-left: auto }
+.keys { font-size: 11px; margin-left: 0 }
+.new-ticket-btn {
+  padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 600;
+  background: var(--pine); color: white; white-space: nowrap;
+}
+.new-ticket-btn:hover { background: #0d463d; color: white }
 
 .context-bar {
   padding: 12px 18px; background: #f8faf7; border-bottom: 1px solid var(--rule);
@@ -245,11 +251,14 @@ dl { display: grid; grid-template-columns: 90px 1fr; gap: 10px 10px; font-size: 
 dt { color: var(--muted); padding-top: 2px }
 dd { flex-wrap: wrap; margin: 0; gap: 6px }
 dd code { color: var(--muted) }
-.label, .archived {
+.label, .archived, .local-badge {
   font-size: 12px; font-weight: 500; padding: 2px 7px; border-radius: 6px;
   background: #edf1ed; color: #435551;
 }
 .archived { color: #805717; background: #faf0d6 }
+.local-badge { color: var(--pine); background: var(--mint); font-weight: 600 }
+.ticket .local-badge { font-size: 10.5px; padding: 1px 6px }
+.byline-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap }
 
 /* Detail inline org controls */
 .prop-select {
@@ -372,15 +381,50 @@ details .relation { display: flex; padding: 6px 0 }
 .entry .prose { padding-top: 6px; font-size: 14px }
 .entry.row, .entry .row { flex-wrap: wrap }
 .entry + .entry:has(.prose) { border-top: 1px solid var(--rule); margin-top: 12px; padding-top: 16px }
+.comment-form {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule);
+}
+.comment-input {
+  width: 100%; border: 1px solid #d7deda; border-radius: 8px; padding: 8px 10px;
+  background: white; color: var(--ink); font-size: 13.5px; line-height: 1.5; resize: vertical;
+  min-height: 68px;
+}
+.comment-input:focus { border-color: var(--pine) }
+.comment-submit {
+  align-self: flex-start; background: var(--pine); color: white; border-color: var(--pine);
+  padding: 5px 12px; font-size: 12.5px; font-weight: 600; border-radius: 7px;
+}
+.comment-submit:hover { background: #0d463d; color: white }
 
 /* Dialogs */
 dialog { color: inherit; border: 1px solid var(--rule); border-radius: 16px; padding: 24px; max-width: min(440px, 92vw); width: 100% }
 dialog::backdrop { background: #15272455; backdrop-filter: blur(4px) }
 dialog label { display: block; font-weight: 550; font-size: 13px }
 dialog form { overflow-wrap: anywhere }
-dialog input, dialog select {
+dialog input, dialog select, dialog textarea {
   display: block; width: 100%; border: 1px solid var(--rule); padding: 9px 10px;
   border-radius: 8px; margin: 6px 0 14px; font-weight: 400; background: white;
+}
+dialog textarea { resize: vertical; min-height: 120px; line-height: 1.5; font-family: inherit }
+.ticket-dialog { max-width: min(620px, 94vw) }
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px }
+.field-head label { margin: 0 }
+.md-tabs { display: inline-flex; gap: 4px }
+.ticket-dialog .md-tabs button + button { margin-left: 0 }
+.md-tabs [role=tab] {
+  padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: 550;
+  border: 1px solid transparent; background: transparent; color: var(--muted);
+}
+.md-tabs [role=tab]:hover { background: var(--wash); color: var(--pine) }
+.md-tabs [role=tab][aria-selected=true] {
+  background: var(--mint); color: var(--pine); border-color: #c3dfd2;
+}
+.desc-preview {
+  min-height: 120px; max-height: 240px; overflow: auto;
+  border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px;
+  margin: 6px 0 14px; background: #fffefa; font-size: 14px;
 }
 dialog button + button { margin-left: 8px }
 dialog button[type=submit], dialog button:not([type]) { background: var(--pine); color: white }
@@ -499,5 +543,6 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
   #back { display: flex; align-items: center; gap: 6px; padding: 13px 12px; color: var(--pine); border-bottom: 1px solid var(--rule) }
   .paper { padding: 16px 18px 50px }
   dl { grid-template-columns: 72px 1fr }
-  .date-grid { grid-template-columns: 1fr }
+  .date-grid, .field-grid { grid-template-columns: 1fr }
+  dialog textarea { font-size: 16px }
 }

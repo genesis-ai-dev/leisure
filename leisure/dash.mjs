@@ -4,6 +4,9 @@ import {
   enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
   rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
+import {
+  fetchLocalSummariesByUuids, getLocalTicket, localIndexRows, mergeIndexRows, searchLocalIndexRows,
+} from "./tickets.mjs"
 
 const assets = new Set(["/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css"])
 const reads = new Set(["/list", "/brief"])
@@ -30,7 +33,7 @@ async function input(request) {
   let size = 0
   for await (const part of request.body ?? []) {
     size += part.byteLength
-    if (size > 8192) return null
+    if (size > 65536) return null
     parts.push(part)
   }
   try {
@@ -55,11 +58,13 @@ function validShape(token) {
 }
 
 async function access(env, token) {
-  if (!validShape(token)) return 401
+  if (!validShape(token)) return { status: 401, email: "" }
   const me = await auth(env, "me", { headers: { Authorization: "Bearer " + token } })
-  if (!me.ok) return [401, 403].includes(me.status) ? 401 : 503
+  if (!me.ok) return { status: [401, 403].includes(me.status) ? 401 : 503, email: "" }
   const user = await me.json()
-  return user?.id && typeof user.email === "string" && user.email.trim() ? 200 : 503
+  return user?.id && typeof user.email === "string" && user.email.trim()
+    ? { status: 200, email: user.email.trim() }
+    : { status: 503, email: "" }
 }
 
 async function login(request, env, { username, password }) {
@@ -75,7 +80,7 @@ async function login(request, env, { username, password }) {
   if (result.status === 429) return reply(429)
   if (!result.ok) return reply(result.status >= 500 ? 503 : 401)
   const { access_token: token } = await result.json()
-  const status = await access(env, token)
+  const { status } = await access(env, token)
   return status === 200 ? reply(200, {}, cookie(token)) : reply(status)
 }
 
@@ -104,12 +109,13 @@ async function brief(db, { id, digest }, links) {
   ).bind(Number(id.slice(4))).first()
   if (!row) return reply(503)
   if (row.digest !== digest) return reply(409)
-  if (!row.payload) return reply(400)
+  const record = row.payload ? JSON.parse(row.payload) : await getLocalTicket(db, id)
+  if (!record) return reply(400)
   await rolloverExpiredCycles(db)
   const org = await loadOrgState(db)
   return reply(200, {
-    ...enrichTicket(JSON.parse(row.payload), org),
-    decisions: links[id] ?? [],
+    ...enrichTicket(record, org),
+    decisions: record.source === "leisure" ? [] : (links[id] ?? []),
   })
 }
 
@@ -145,18 +151,25 @@ async function list(db, {
   const snapshot = meta.results[0]
   if (!snapshot) return reply(503)
   if (digest && digest !== snapshot.digest) return reply(409)
+  const localHits = query.trim()
+    ? await searchLocalIndexRows(db, query)
+    : await localIndexRows(db)
+  const combined = mergeIndexRows(hits.results, localHits)
   const rolled = await rolloverExpiredCycles(db)
   const org = await loadOrgState(db)
-  let page, numbers
+  let page, items
   try {
-    ({ numbers, ...page } = filterAndPage(hits.results, org, {
+    ({ items, ...page } = filterAndPage(combined, org, {
       lane, cycleId, folderId, tags, tagMode, offset,
     }))
+    delete page.numbers
   } catch (err) {
     return reply(err.status ?? 400, { error: err.message })
   }
-  let rows = []
-  if (numbers.length) {
+  const linearNumbers = items.filter(i => i.source !== "leisure").map(i => i.number)
+  const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
+  const linearByNumber = new Map()
+  if (linearNumbers.length) {
     const result = await db.prepare(`
       SELECT 'AQU-'||number AS id, uuid, status, json_extract(payload,'$.title') AS title,
         json_extract(payload,'$.archivedAt') AS archivedAt,
@@ -165,11 +178,19 @@ async function list(db, {
         json_extract(payload,'$.labels') AS labels
       FROM tickets WHERE snapshot=? AND ${published}
         AND number IN (SELECT value FROM json_each(?)) ORDER BY number DESC
-    `).bind(snapshot.digest, JSON.stringify(numbers)).all()
-    if (result.results.length !== numbers.length) return reply(409)
-    rows = result.results.map(row =>
-      summarizeRow({ ...row, labels: parseLabels(row.labels) }, org))
+    `).bind(snapshot.digest, JSON.stringify(linearNumbers)).all()
+    if (result.results.length !== linearNumbers.length) return reply(409)
+    for (const row of result.results) {
+      linearByNumber.set(Number(row.id.slice(4)), { ...row, labels: parseLabels(row.labels) })
+    }
   }
+  const localByUuid = await fetchLocalSummariesByUuids(db, localUuids)
+  const rows = items.map(item => {
+    const raw = item.source === "leisure"
+      ? localByUuid.get(item.uuid)
+      : linearByNumber.get(item.number)
+    return raw ? summarizeRow(raw, org) : null
+  }).filter(Boolean)
   return reply(200, {
     ...page, rows, snapshot, account: true, editable: true,
     ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
@@ -199,11 +220,14 @@ export async function dashboard(request, env, links = {}) {
     const data = await input(request)
     if (!data) return reply(400)
     if (pathname === "/login") return await login(request, env, data)
-    const status = await access(env, token)
+    const { status, email } = await access(env, token)
     if (status !== 200) return reply(status)
     if (writes.has(pathname)) {
       try {
-        return reply(200, await handleOrgAction(env.DB, pathname, data))
+        const payload = pathname === "/ticket" && data.action === "comment" && !data.author && email
+          ? { ...data, author: email }
+          : data
+        return reply(200, await handleOrgAction(env.DB, pathname, payload))
       } catch (err) {
         if (err?.status) return reply(err.status, { error: err.message })
         throw err

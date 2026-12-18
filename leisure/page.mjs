@@ -1,4 +1,4 @@
-const lanes = ["Triage", "Backlog", "Todo", "Dispatched", "Fixed", "Ready for QA",
+export const lanes = ["Triage", "Backlog", "Todo", "Dispatched", "Fixed", "Ready for QA",
   "Awaiting Deployment", "Deployed", "Done", "Canceled", "Duplicate"]
 
 export function pageOf(found, lane, offset) {
@@ -9,9 +9,12 @@ export function pageOf(found, lane, offset) {
     counts.set(name, (counts.get(name) ?? 0) + 1)
     return lane === "All tickets" || lane === name
   })
+  const slice = selected.slice(offset, offset + 50)
   return {
     lanes: [{ name: "All tickets", count: found.length },
       ...Array.from(counts, ([name, count]) => ({ name, count }))],
-    total: selected.length, numbers: selected.slice(offset, offset + 50).map(row => row.number),
+    total: selected.length,
+    numbers: slice.map(row => row.number),
+    items: slice,
   }
 }

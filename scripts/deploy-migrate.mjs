@@ -16,6 +16,7 @@ const EXPECTED_TABLES = [
   "ticket_cycles",
   "ticket_folders",
   "ticket_tags",
+  "local_tickets",
 ]
 
 export function resolveDatabase(configPath, overrideName) {

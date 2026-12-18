@@ -14,6 +14,9 @@ import {
   enrichTicket, filterAndPage, handleOrgAction, loadOrgState,
   planExpiredRollover, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
+import {
+  fetchLocalSummariesByUuids, getLocalTicket, localIndexRows, mergeIndexRows, searchLocalIndexRows,
+} from "./tickets.mjs"
 
 const assets = new Map([
   ["/", ["index.html", "text/html"]],
@@ -48,13 +51,22 @@ async function browse(db, {
 }) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid search")
-  const found = query.trim() ? matches(db, query) : indexRows(db)
+  const linearFound = query.trim() ? matches(db, query) : indexRows(db)
+  const localFound = query.trim() ? await searchLocalIndexRows(db, query) : await localIndexRows(db)
+  const found = mergeIndexRows(linearFound, localFound)
   const org = await loadOrgState(db)
-  const { numbers, ...page } = filterAndPage(found, org, {
+  const { items, ...page } = filterAndPage(found, org, {
     lane, cycleId, folderId, tags, tagMode, offset,
   })
-  const rows = numbers.map(number =>
-    summarizeRow(read(db, "brief", String(number)).result, org))
+  delete page.numbers
+  const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
+  const localByUuid = await fetchLocalSummariesByUuids(db, localUuids)
+  const rows = items.map(item => {
+    const raw = item.source === "leisure"
+      ? localByUuid.get(item.uuid)
+      : read(db, "brief", String(item.number)).result
+    return raw ? summarizeRow(raw, org) : null
+  }).filter(Boolean)
   return { ...page, rows }
 }
 
@@ -145,7 +157,7 @@ async function input(req) {
   req.setEncoding("utf8")
   for await (const chunk of req) {
     bytes += Buffer.byteLength(chunk)
-    if (bytes > 8192) throw new Error("Request too large")
+    if (bytes > 65536) throw new Error("Request too large")
     body += chunk
   }
   return JSON.parse(body)
@@ -250,11 +262,17 @@ export async function explorer({ dir = home, account = false, request = fetch } 
         const { snapshot } = read(db, "status")
         if (data.digest && data.digest !== snapshot.digest) return reply(409)
         if (req.url === "/brief") {
-          const { result } = read(db, "brief", data.id)
+          let record
+          try {
+            record = read(db, "brief", data.id).result
+          } catch {
+            record = await getLocalTicket(db, data.id)
+          }
+          if (!record) return reply(400, { error: "No such ticket" })
           const org = await loadOrgState(db)
           return reply(200, {
-            ...enrichTicket(result, org),
-            decisions: adrs.get(result.id) ?? [],
+            ...enrichTicket(record, org),
+            decisions: record.source === "leisure" ? [] : (adrs.get(record.id) ?? []),
           })
         }
         let check

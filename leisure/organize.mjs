@@ -1,6 +1,9 @@
 // Shared organization logic for Cycles, Folders and unified Tags.
 // Zero Node-only imports so the same module runs in Node.js and Cloudflare Workers.
 import { pageOf } from "./page.mjs"
+import {
+  addLocalComment, createLocalTicket, deleteLocalTicket, updateLocalTicket,
+} from "./tickets.mjs"
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
 const DONE_STATUSES = new Set(["Deployed", "Done"])
@@ -192,11 +195,16 @@ export async function planExpiredRollover(db, now = Date.now()) {
     if (target) targetBySource.set(cycle.id, { from: cycle, to: target })
   }
   if (!targetBySource.size) return { moves: [], rollovers: [] }
-  const assigned = await safeAll(io,
+  const linearAssigned = await safeAll(io,
     `SELECT tc.uuid, tc.cycle_id, t.status, t.archived
      FROM ticket_cycles tc
      JOIN tickets t ON t.uuid = tc.uuid
      WHERE t.snapshot = (SELECT digest FROM current_snapshot WHERE singleton = 1)`)
+  const localAssigned = await safeAll(io,
+    `SELECT tc.uuid, tc.cycle_id, lt.status, lt.archived
+     FROM ticket_cycles tc
+     JOIN local_tickets lt ON lt.uuid = tc.uuid`)
+  const assigned = [...linearAssigned, ...localAssigned]
   const moves = []
   const summary = new Map()
   for (const row of assigned) {
@@ -306,7 +314,7 @@ export async function rolloverCycle(db, { fromId, toId }, now = Date.now()) {
   ])
   if (!source) throw orgError("Source cycle not found", 404)
   if (!target) throw orgError("Target cycle not found", 404)
-  const rows = await io.all(
+  const linearRows = await safeAll(io,
     `SELECT tc.uuid, t.status, t.archived
      FROM ticket_cycles tc
      JOIN tickets t ON t.uuid = tc.uuid
@@ -314,6 +322,14 @@ export async function rolloverCycle(db, { fromId, toId }, now = Date.now()) {
        AND t.snapshot = (SELECT digest FROM current_snapshot WHERE singleton = 1)`,
     sourceId,
   )
+  const localRows = await safeAll(io,
+    `SELECT tc.uuid, lt.status, lt.archived
+     FROM ticket_cycles tc
+     JOIN local_tickets lt ON lt.uuid = tc.uuid
+     WHERE tc.cycle_id = ?`,
+    sourceId,
+  )
+  const rows = [...linearRows, ...localRows]
   const incomplete = rows.filter(row => !row.archived && !TERMINAL_STATUSES.has(row.status))
   const assignedAt = new Date(now).toISOString()
   for (const row of incomplete) {
@@ -462,6 +478,10 @@ export async function resolveTicketUuid(db, ref) {
   const io = adapter(db)
   const raw = ref.trim()
   const number = /^(?:AQU-)?([1-9]\d{0,9})$/i.exec(raw)?.[1]
+  const localRows = number
+    ? await safeAll(io, "SELECT uuid FROM local_tickets WHERE number=?", Number(number))
+    : await safeAll(io, "SELECT uuid FROM local_tickets WHERE uuid=?", raw.toLowerCase())
+  if (localRows[0]) return localRows[0].uuid
   const lookup = "SELECT uuid FROM tickets WHERE snapshot=" +
     "(SELECT digest FROM current_snapshot WHERE singleton=1) AND "
   const row = number
@@ -623,6 +643,7 @@ export function summarizeRow(row, org) {
     archivedAt: row.archivedAt,
     updatedAt: row.updatedAt,
     assignee: row.assignee,
+    ...(row.source === "leisure" ? { source: "leisure" } : {}),
     cycleId,
     cycleNumber: cycle?.number ?? null,
     cycleName: cycle?.name ?? null,
@@ -811,6 +832,10 @@ export async function handleOrgAction(db, path, data) {
       }
     case "/ticket":
       switch (action) {
+        case "create": return await createLocalTicket(db, data)
+        case "update": return await updateLocalTicket(db, data)
+        case "delete": return await deleteLocalTicket(db, data.uuid || data.id)
+        case "comment": return await addLocalComment(db, data)
         case "set-cycle": return await setTicketCycle(db, data.id, data.cycleId)
         case "set-folder": return await setTicketFolder(db, data.id, data.folderId)
         case "add-tag": return await addTicketTag(db, data.id, data.tag, data.color)
