@@ -1,7 +1,8 @@
 import { site } from "./web/site.mjs"
 import { dashboardAuth as identity } from "./deployment.mjs"
 import {
-  enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels, summarizeRow,
+  enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
+  rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
 
 const assets = new Set(["/", "/app.mjs", "/views.mjs", "/site.mjs", "/style.css"])
@@ -104,6 +105,7 @@ async function brief(db, { id, digest }, links) {
   if (!row) return reply(503)
   if (row.digest !== digest) return reply(409)
   if (!row.payload) return reply(400)
+  await rolloverExpiredCycles(db)
   const org = await loadOrgState(db)
   return reply(200, {
     ...enrichTicket(JSON.parse(row.payload), org),
@@ -143,6 +145,7 @@ async function list(db, {
   const snapshot = meta.results[0]
   if (!snapshot) return reply(503)
   if (digest && digest !== snapshot.digest) return reply(409)
+  const rolled = await rolloverExpiredCycles(db)
   const org = await loadOrgState(db)
   let page, numbers
   try {
@@ -167,7 +170,10 @@ async function list(db, {
     rows = result.results.map(row =>
       summarizeRow({ ...row, labels: parseLabels(row.labels) }, org))
   }
-  return reply(200, { ...page, rows, snapshot, account: true, editable: true })
+  return reply(200, {
+    ...page, rows, snapshot, account: true, editable: true,
+    ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
+  })
 }
 
 export async function dashboard(request, env, links = {}) {

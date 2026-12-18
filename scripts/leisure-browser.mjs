@@ -136,6 +136,64 @@ try {
   await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
   await expect(page.locator("#list button")).toHaveCount(50)
 
+  // Manage Tags, Folders, and Cycles modal workflow + expired cycle auto-rollover
+  await page.getByRole("button", { name: "Manage tags" }).click()
+  const manageModal = page.locator("#manage-dialog")
+  await expect(manageModal).toBeVisible()
+  await expect(manageModal).toContainText("#urgent")
+  await expect(manageModal).toContainText("#LinearSync")
+
+  // Edit custom tag (rename + recolor)
+  const urgentRow = manageModal.locator(".manage-item", { hasText: "#urgent" })
+  await urgentRow.getByRole("button", { name: "Edit" }).click()
+  const tagModal = page.locator("#tag-dialog")
+  await expect(tagModal).toBeVisible()
+  await tagModal.getByLabel("Tag name").fill("priority-high")
+  await tagModal.getByRole("button", { name: "coral" }).click()
+  await tagModal.getByRole("button", { name: "Save changes" }).click()
+  await expect(manageModal).toContainText("#priority-high")
+  await expect(page.locator("#tags-nav")).toContainText("priority-high")
+
+  // Recolor Linear-synced label (name input stays disabled)
+  const linearRow = manageModal.locator(".manage-item", { hasText: "#LinearSync" })
+  await linearRow.getByRole("button", { name: "Edit" }).click()
+  await expect(tagModal.getByLabel("Tag name")).toBeDisabled()
+  await tagModal.getByRole("button", { name: "indigo" }).click()
+  await tagModal.getByRole("button", { name: "Save changes" }).click()
+  await expect(linearRow.getByRole("button", { name: "Reset color" })).toBeVisible()
+
+  // Delete custom tag with two-step confirm
+  const renamedRow = manageModal.locator(".manage-item", { hasText: "#priority-high" })
+  await renamedRow.getByRole("button", { name: "Delete" }).click()
+  await renamedRow.getByRole("button", { name: "Confirm delete" }).click()
+  await expect(manageModal).not.toContainText("#priority-high")
+
+  // Switch to Folders tab and rename folder
+  await manageModal.getByRole("tab", { name: /Folders/ }).click()
+  const folderRow = manageModal.locator(".manage-item", { hasText: "Platform" })
+  await folderRow.getByRole("button", { name: "Edit" }).click()
+  await folderModal.getByLabel("Name").fill("Core Platform")
+  await folderModal.getByRole("button", { name: "Save changes" }).click()
+  await expect(manageModal).toContainText("Core Platform")
+
+  // Switch to Cycles tab and verify expired cycle auto-rolls into next cycle
+  await manageModal.getByRole("tab", { name: /Cycles/ }).click()
+  await manageModal.getByRole("button", { name: "New cycle" }).click()
+  await cycleModal.getByLabel("Name").fill("Expired Sprint")
+  await cycleModal.getByLabel("Start date").fill("2020-01-01")
+  await cycleModal.getByLabel("End date").fill("2020-01-14")
+  await cycleModal.getByRole("button", { name: "Create cycle" }).click()
+  await expect(manageModal).toContainText("Expired Sprint")
+  await manageModal.getByRole("button", { name: "Close" }).click()
+
+  // Assign AQU-101 to the expired cycle and verify it immediately rolls into the active cycle
+  await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
+  await detail.getByLabel("Cycle").selectOption({ label: "#3 Expired Sprint (completed)" })
+  await expect(page.locator("#status")).toContainText("Rolled over 1 incomplete ticket(s)")
+  await expect(detail.getByLabel("Cycle")).toHaveValue(/.+/)
+  await expect(page.locator("#cycles-nav").getByRole("button", { name: /Winter Sprint/ }))
+    .toContainText("0/1")
+
   await page.setViewportSize({ width: 375, height: 740 })
   await page.locator("#list button").first().click()
   await expect(detail.getByRole("heading")).toBeVisible()

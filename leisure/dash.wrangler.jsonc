@@ -41,6 +41,9 @@
       "custom_domain": true
     }
   ],
+  "triggers": {
+    "crons": ["0 0 * * *"]
+  },
   "build": {
     "command": "node leisure/build-dash-links.mjs"
   }

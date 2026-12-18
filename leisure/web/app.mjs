@@ -1,7 +1,7 @@
 import { site } from "./site.mjs"
 import {
   renderContextBar, renderCycles, renderDetail, renderFilterBar,
-  renderFolders, renderLanes, renderList, renderSwatches, renderTags,
+  renderFolders, renderLanes, renderList, renderManagePanel, renderSwatches, renderTags,
 } from "./views.mjs"
 
 const el = id => document.getElementById(id)
@@ -11,6 +11,7 @@ const cycleDialog = el("cycle-dialog")
 const rolloverDialog = el("rollover-dialog")
 const folderDialog = el("folder-dialog")
 const tagDialog = el("tag-dialog")
+const manageDialog = el("manage-dialog")
 const hosted = location.origin === site
 const key = !hosted && (location.hash.slice(1) || sessionStorage.getItem("launch"))
 const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
@@ -20,10 +21,16 @@ if (key) sessionStorage.setItem("launch", key)
 
 let lane = "All tickets", cycleId = "", folderId = "", selectedTags = [], tagMode = "all"
 let cycles = [], folders = [], tags = [], editable = false
-let rows = [], selected, digest, currentTicket = null
+let rows = [], selected, digest
 let listing = 0, reading = 0, account = hosted, signedIn = false, timer
 let freshness, loadedQuery, idle
 let folderColor = "pine", tagColor = "slate", rolloverFromId = ""
+let manageTab = "cycles", manageTagFilter = "", confirmDeleteKey = ""
+
+const ORG_BUTTON_IDS = [
+  "new-cycle", "new-folder", "new-tag",
+  "manage-cycles", "manage-folders", "manage-tags",
+]
 
 async function api(path, data = {}) {
   const response = await fetch("/" + path, {
@@ -51,9 +58,10 @@ async function api(path, data = {}) {
 }
 
 function closeOrgDialogs() {
-  for (const d of [cycleDialog, rolloverDialog, folderDialog, tagDialog]) {
+  for (const d of [cycleDialog, rolloverDialog, folderDialog, tagDialog, manageDialog]) {
     if (d.open) d.close()
   }
+  confirmDeleteKey = ""
 }
 
 function signIn(message = "") {
@@ -74,7 +82,7 @@ function clear() {
   folders = []
   tags = []
   editable = false
-  selected = digest = freshness = currentTicket = null
+  selected = digest = freshness = null
   signedIn = false
   lane = "All tickets"
   cycleId = ""
@@ -88,13 +96,13 @@ function clear() {
   el("count").textContent = el("freshness").textContent = ""
   el("more").hidden = true
   el("account").textContent = "Sign in"
-  for (const id of ["new-cycle", "new-folder", "new-tag"]) el(id).hidden = true
+  for (const id of ORG_BUTTON_IDS) el(id).hidden = true
   document.body.dataset.detail = "false"
   renderLanes([], lane)
   renderCycles([], "")
   renderFolders([], "")
   renderTags([], [])
-  renderContextBar({ cycle: null, folder: null, editable: false, cycleCount: 0 })
+  renderContextBar({ cycle: null, folder: null, tag: null, editable: false, cycleCount: 0 })
   renderFilterBar({ cycle: null, folder: null, cycleId: "", folderId: "", selectedTags: [], tagMode })
   renderList([], null)
   renderDetail(null)
@@ -142,19 +150,16 @@ async function select(id, open = true) {
     row.scrollIntoView({ block: "nearest" })
   }
   if (!id) {
-    currentTicket = null
     return renderDetail(null)
   }
   el("detail").textContent = "Loading ticket…"
   try {
     const ticket = await api("brief", { id, digest })
     if (version !== reading) return
-    currentTicket = ticket
     renderDetail(ticket, { cycles, folders, editable })
     el("status").textContent = ""
   } catch (error) {
     if (version !== reading) return
-    currentTicket = null
     renderDetail(null)
     problem(error)
   }
@@ -184,12 +189,19 @@ async function load({ more = false, refresh = false, preserve = false } = {}) {
     tags = data.tags ?? []
     if (cycleId && cycleId !== "none" && !cycles.some(c => c.id === cycleId)) cycleId = ""
     if (folderId && folderId !== "none" && !folders.some(f => f.id === folderId)) folderId = ""
+    if (selectedTags.length) {
+      const known = new Map(tags.map(t => [t.name.toLowerCase(), t.name]))
+      selectedTags = selectedTags.map(t => known.get(t.toLowerCase())).filter(Boolean)
+    }
     const activeCycle = cycles.find(c => c.id === cycleId) ?? null
     const activeFolder = folders.find(f => f.id === folderId) ?? null
+    const activeTag = selectedTags.length === 1
+      ? (tags.find(t => t.name.toLowerCase() === selectedTags[0].toLowerCase()) ?? null)
+      : null
 
     showFreshness()
     el("account").textContent = account ? "Sign out" : "This device"
-    for (const id of ["new-cycle", "new-folder", "new-tag"]) el(id).hidden = !editable
+    for (const id of ORG_BUTTON_IDS) el(id).hidden = !editable
     el("heading").textContent = activeCycle?.name || activeFolder?.name || lane
     el("count").textContent = data.total.toLocaleString()
     rows = more ? [...rows, ...data.rows] : data.rows
@@ -197,23 +209,29 @@ async function load({ more = false, refresh = false, preserve = false } = {}) {
     renderCycles(cycles, cycleId)
     renderFolders(folders, folderId)
     renderTags(tags, selectedTags)
-    renderContextBar({ cycle: activeCycle, folder: activeFolder, editable, cycleCount: cycles.length })
+    renderContextBar({
+      cycle: activeCycle, folder: activeFolder, tag: activeTag, editable, cycleCount: cycles.length,
+    })
     renderFilterBar({
       cycle: activeCycle, folder: activeFolder, cycleId, folderId, selectedTags, tagMode,
     })
+    if (manageDialog.open) refreshManageDialog()
     if (!more) el("list").parentElement.scrollTop = 0
     el("more").hidden = rows.length >= data.total
     const keep = (more || refresh || preserve) && rows.some(row => row.id === selected)
     const id = keep ? selected : rows[0]?.id
     renderList(rows, id)
-    el("status").textContent = ""
-    if (!more) await select(id, show && keep)
+    const rolloverNotice = formatRollovers(data.rollovers)
+    el("status").textContent = rolloverNotice
+    if (!more) {
+      await select(id, show && keep)
+      if (rolloverNotice && !el("status").textContent) el("status").textContent = rolloverNotice
+    }
   } catch (error) {
     if (version !== listing) return
     if (!more && error.message === "400") {
       rows = []
       selected = null
-      currentTicket = null
       renderList([], null)
       renderDetail(null)
       el("more").hidden = true
@@ -277,12 +295,72 @@ function openFolderModal(folder = null) {
   folderDialog.showModal()
 }
 
-function openTagModal() {
+function formatRollovers(rollovers) {
+  if (!rollovers?.length) return ""
+  return rollovers.map(r =>
+    `Rolled over ${r.moved} incomplete ticket(s) from #${r.fromNumber} ${r.fromName} to #${r.toNumber} ${r.toName}.`
+  ).join(" ")
+}
+
+function refreshManageDialog() {
+  renderManagePanel({
+    tab: manageTab, cycles, folders, tags, filter: manageTagFilter, confirmKey: confirmDeleteKey,
+  })
+}
+
+function openManageModal(tab = "cycles") {
+  manageTab = tab
+  confirmDeleteKey = ""
+  el("manage-error").textContent = ""
+  el("manage-filter").value = manageTagFilter
+  refreshManageDialog()
+  if (!manageDialog.open) manageDialog.showModal()
+}
+
+function openTagModal(tag = null) {
   el("tag-error").textContent = ""
-  el("tag-name").value = ""
-  tagColor = "slate"
+  const editing = !!tag
+  const canRename = !editing || tag.source === "custom"
+  el("tag-original").value = tag?.name ?? ""
+  el("tag-source").value = tag?.source ?? "custom"
+  el("tag-dialog-title").textContent = editing ? "Edit tag" : "New tag"
+  el("tag-save").textContent = editing ? "Save changes" : "Create tag"
+  const nameInput = el("tag-name")
+  nameInput.value = tag?.name ?? ""
+  nameInput.disabled = !canRename
+  const note = el("tag-note")
+  if (editing && !canRename) {
+    note.textContent = tag.source === "linear"
+      ? "Synced from Linear. You can customize its display color here."
+      : "Matches a Linear label. You can customize its display color here."
+    note.hidden = false
+  } else {
+    note.textContent = ""
+    note.hidden = true
+  }
+  tagColor = tag?.color ?? "slate"
   renderSwatches("tag-colors", tagColor)
   tagDialog.showModal()
+}
+
+async function deleteCycleById(id) {
+  await api("cycles", { action: "delete", id })
+  if (cycleId === id) cycleId = ""
+  confirmDeleteKey = ""
+  await load({ preserve: true })
+}
+
+async function deleteFolderById(id) {
+  await api("folders", { action: "delete", id })
+  if (folderId === id) folderId = ""
+  confirmDeleteKey = ""
+  await load({ preserve: true })
+}
+
+async function deleteTagByName(name) {
+  await api("tags", { action: "delete", name })
+  confirmDeleteKey = ""
+  await load({ preserve: true })
 }
 
 el("refresh").onclick = () => load({ refresh: true })
@@ -290,6 +368,9 @@ el("more").onclick = () => load({ more: true })
 el("new-cycle").onclick = () => openCycleModal()
 el("new-folder").onclick = () => openFolderModal()
 el("new-tag").onclick = () => openTagModal()
+for (const id of ["manage-cycles", "manage-folders", "manage-tags"]) {
+  el(id).onclick = () => openManageModal(el(id).dataset.openManage)
+}
 
 el("sidebar").onclick = event => {
   const button = event.target.closest("[data-lane]")
@@ -330,9 +411,7 @@ el("context-bar").onclick = async event => {
   const delCycle = event.target.closest("[data-delete-cycle]")
   if (delCycle) {
     try {
-      await api("cycles", { action: "delete", id: delCycle.dataset.deleteCycle })
-      if (cycleId === delCycle.dataset.deleteCycle) cycleId = ""
-      await load({ preserve: true })
+      await deleteCycleById(delCycle.dataset.deleteCycle)
     } catch (error) { problem(error) }
     return
   }
@@ -341,9 +420,20 @@ el("context-bar").onclick = async event => {
   const delFolder = event.target.closest("[data-delete-folder]")
   if (delFolder) {
     try {
-      await api("folders", { action: "delete", id: delFolder.dataset.deleteFolder })
-      if (folderId === delFolder.dataset.deleteFolder) folderId = ""
-      await load({ preserve: true })
+      await deleteFolderById(delFolder.dataset.deleteFolder)
+    } catch (error) { problem(error) }
+    return
+  }
+  const editTag = event.target.closest("[data-edit-tag]")
+  if (editTag) {
+    const target = tags.find(t => t.name.toLowerCase() === editTag.dataset.editTag.toLowerCase())
+    if (target) openTagModal(target)
+    return
+  }
+  const delTag = event.target.closest("[data-delete-tag]")
+  if (delTag) {
+    try {
+      await deleteTagByName(delTag.dataset.deleteTag)
     } catch (error) { problem(error) }
   }
 }
@@ -454,7 +544,11 @@ el("cycle-form").onsubmit = async event => {
     })
     cycleDialog.close()
     await load({ preserve: true })
-    if (!id && saved?.name) el("status").textContent = `Created cycle #${saved.number} ${saved.name}.`
+    const rolledMsg = formatRollovers(saved?.rollovers)
+    const baseMsg = !id && saved?.name ? `Created cycle #${saved.number} ${saved.name}.`
+      : saved?.name ? `Updated cycle #${saved.number} ${saved.name}.` : ""
+    const combined = [baseMsg, rolledMsg].filter(Boolean).join(" ")
+    if (combined) el("status").textContent = combined
   } catch (error) {
     el("cycle-error").textContent = error.detail || "Could not save cycle."
   }
@@ -513,19 +607,157 @@ el("tag-cancel").onclick = () => tagDialog.close()
 el("tag-form").onsubmit = async event => {
   event.preventDefault()
   el("tag-error").textContent = ""
+  const original = el("tag-original").value
+  const source = el("tag-source").value
+  const nextName = el("tag-name").value.trim()
   try {
-    const created = await api("tags", {
-      action: "create", name: el("tag-name").value, color: tagColor,
-    })
-    tagDialog.close()
-    await load({ preserve: true })
-    if (currentTicket && created?.name) {
-      el("status").textContent = `Created tag #${created.name}.`
+    if (original) {
+      const canRename = source === "custom"
+      const updated = await api("tags", {
+        action: "update",
+        name: original,
+        ...(canRename ? { newName: nextName } : {}),
+        color: tagColor,
+      })
+      if (canRename && updated?.name && updated.name.toLowerCase() !== original.toLowerCase()) {
+        selectedTags = selectedTags.map(t =>
+          t.toLowerCase() === original.toLowerCase() ? updated.name : t)
+      }
+      tagDialog.close()
+      await load({ preserve: true })
+      if (updated?.name) el("status").textContent = `Updated tag #${updated.name}.`
+    } else {
+      const created = await api("tags", {
+        action: "create", name: nextName, color: tagColor,
+      })
+      tagDialog.close()
+      await load({ preserve: true })
+      if (created?.name) el("status").textContent = `Created tag #${created.name}.`
     }
   } catch (error) {
-    el("tag-error").textContent = error.detail || "Could not create tag."
+    el("tag-error").textContent = error.detail || (original ? "Could not update tag." : "Could not create tag.")
   }
 }
+
+el("manage-close").onclick = () => manageDialog.close()
+manageDialog.onclose = () => { confirmDeleteKey = "" }
+el("manage-filter").oninput = event => {
+  manageTagFilter = event.target.value
+  confirmDeleteKey = ""
+  refreshManageDialog()
+}
+el("manage-new").onclick = event => {
+  const kind = event.currentTarget.dataset.manageNew
+  if (kind === "cycle") openCycleModal()
+  else if (kind === "folder") openFolderModal()
+  else if (kind === "tag") openTagModal()
+}
+manageDialog.addEventListener("click", async event => {
+  const tabBtn = event.target.closest("[data-manage-tab]")
+  if (tabBtn) {
+    manageTab = tabBtn.dataset.manageTab
+    confirmDeleteKey = ""
+    el("manage-error").textContent = ""
+    refreshManageDialog()
+    return
+  }
+  const viewCycle = event.target.closest("[data-manage-filter-cycle]")
+  if (viewCycle) {
+    cycleId = viewCycle.dataset.manageFilterCycle
+    manageDialog.close()
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const viewFolder = event.target.closest("[data-manage-filter-folder]")
+  if (viewFolder) {
+    folderId = viewFolder.dataset.manageFilterFolder
+    manageDialog.close()
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const viewTag = event.target.closest("[data-manage-filter-tag]")
+  if (viewTag) {
+    const tagName = viewTag.dataset.manageFilterTag
+    if (!selectedTags.some(t => t.toLowerCase() === tagName.toLowerCase())) {
+      selectedTags = [...selectedTags, tagName]
+    }
+    manageDialog.close()
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const editCycle = event.target.closest("[data-edit-cycle]")
+  if (editCycle) {
+    confirmDeleteKey = ""
+    return openCycleModal(cycles.find(c => c.id === editCycle.dataset.editCycle))
+  }
+  const rollover = event.target.closest("[data-rollover-cycle]")
+  if (rollover) {
+    confirmDeleteKey = ""
+    return openRolloverModal(rollover.dataset.rolloverCycle)
+  }
+  const editFolder = event.target.closest("[data-edit-folder]")
+  if (editFolder) {
+    confirmDeleteKey = ""
+    return openFolderModal(folders.find(f => f.id === editFolder.dataset.editFolder))
+  }
+  const editTag = event.target.closest("[data-edit-tag]")
+  if (editTag) {
+    confirmDeleteKey = ""
+    const target = tags.find(t => t.name.toLowerCase() === editTag.dataset.editTag.toLowerCase())
+    if (target) openTagModal(target)
+    return
+  }
+  const delCycle = event.target.closest("[data-manage-delete-cycle]")
+  if (delCycle) {
+    const id = delCycle.dataset.manageDeleteCycle
+    const key = "cycle:" + id
+    if (confirmDeleteKey !== key) {
+      confirmDeleteKey = key
+      refreshManageDialog()
+      return
+    }
+    el("manage-error").textContent = ""
+    try {
+      await deleteCycleById(id)
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not delete cycle."
+    }
+    return
+  }
+  const delFolder = event.target.closest("[data-manage-delete-folder]")
+  if (delFolder) {
+    const id = delFolder.dataset.manageDeleteFolder
+    const key = "folder:" + id
+    if (confirmDeleteKey !== key) {
+      confirmDeleteKey = key
+      refreshManageDialog()
+      return
+    }
+    el("manage-error").textContent = ""
+    try {
+      await deleteFolderById(id)
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not delete folder."
+    }
+    return
+  }
+  const delTag = event.target.closest("[data-manage-delete-tag]")
+  if (delTag) {
+    const name = delTag.dataset.manageDeleteTag
+    const key = "tag:" + name.toLowerCase()
+    if (confirmDeleteKey !== key) {
+      confirmDeleteKey = key
+      refreshManageDialog()
+      return
+    }
+    el("manage-error").textContent = ""
+    try {
+      await deleteTagByName(name)
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not delete tag."
+    }
+  }
+})
 
 el("back").onclick = () => { document.body.dataset.detail = "false" }
 search.oninput = () => {

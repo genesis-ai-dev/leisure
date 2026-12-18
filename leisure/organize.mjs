@@ -159,6 +159,82 @@ export async function listCycles(db, today = todayISO()) {
   return sortCycles(rows.map(row => formatCycleRow(row, today)))
 }
 
+export function nextCycleFor(cycles, expiredCycle, today = todayISO()) {
+  const eligible = cycles.filter(c => c.id !== expiredCycle.id && c.endsAt >= today)
+  if (!eligible.length) return null
+  const chrono = (a, b) =>
+    a.startsAt.localeCompare(b.startsAt) ||
+    a.endsAt.localeCompare(b.endsAt) ||
+    a.number - b.number
+  const active = eligible.filter(c => c.status === "active").sort(chrono)
+  const upcoming = eligible.filter(c => c.status === "upcoming").sort(chrono)
+  return active.find(c => c.startsAt >= expiredCycle.endsAt)
+    ?? active.find(c => c.startsAt > expiredCycle.startsAt)
+    ?? active[0]
+    ?? upcoming.find(c => c.startsAt >= expiredCycle.endsAt)
+    ?? upcoming[0]
+    ?? null
+}
+
+export async function planExpiredRollover(db, now = Date.now()) {
+  const io = adapter(db)
+  const today = todayISO(now)
+  const rows = await safeAll(io,
+    "SELECT id,number,name,description,starts_at,ends_at,created_at FROM cycles")
+  if (!rows.length) return { moves: [], rollovers: [] }
+  const cycles = rows.map(row => formatCycleRow(row, today))
+  const expired = cycles
+    .filter(c => c.status === "completed")
+    .sort((a, b) => a.endsAt.localeCompare(b.endsAt) || a.number - b.number)
+  const targetBySource = new Map()
+  for (const cycle of expired) {
+    const target = nextCycleFor(cycles, cycle, today)
+    if (target) targetBySource.set(cycle.id, { from: cycle, to: target })
+  }
+  if (!targetBySource.size) return { moves: [], rollovers: [] }
+  const assigned = await safeAll(io,
+    `SELECT tc.uuid, tc.cycle_id, t.status, t.archived
+     FROM ticket_cycles tc
+     JOIN tickets t ON t.uuid = tc.uuid
+     WHERE t.snapshot = (SELECT digest FROM current_snapshot WHERE singleton = 1)`)
+  const moves = []
+  const summary = new Map()
+  for (const row of assigned) {
+    const pair = targetBySource.get(row.cycle_id)
+    if (!pair || row.archived || TERMINAL_STATUSES.has(row.status)) continue
+    moves.push({ uuid: row.uuid, fromId: pair.from.id, toId: pair.to.id })
+    let entry = summary.get(pair.from.id)
+    if (!entry) {
+      entry = {
+        fromId: pair.from.id,
+        fromNumber: pair.from.number,
+        fromName: pair.from.name,
+        toId: pair.to.id,
+        toNumber: pair.to.number,
+        toName: pair.to.name,
+        moved: 0,
+      }
+      summary.set(pair.from.id, entry)
+    }
+    entry.moved++
+  }
+  return { moves, rollovers: [...summary.values()] }
+}
+
+export async function rolloverExpiredCycles(db, now = Date.now()) {
+  const plan = await planExpiredRollover(db, now)
+  if (!plan.moves.length) return { moved: 0, rollovers: [] }
+  const io = adapter(db)
+  const assignedAt = new Date(now).toISOString()
+  for (const move of plan.moves) {
+    await io.run(
+      "INSERT OR REPLACE INTO ticket_cycles (uuid, cycle_id, assigned_at) VALUES (?,?,?)",
+      move.uuid, move.toId, assignedAt,
+    )
+  }
+  return { moved: plan.moves.length, rollovers: plan.rollovers }
+}
+
 export async function createCycle(db, input, now = Date.now()) {
   const io = adapter(db)
   const startsAt = cleanDate(input?.startsAt, "Start date")
@@ -174,10 +250,12 @@ export async function createCycle(db, input, now = Date.now()) {
     "INSERT INTO cycles (id,number,name,description,starts_at,ends_at,created_at) VALUES (?,?,?,?,?,?,?)",
     id, number, name, description, startsAt, endsAt, createdAt,
   )
-  return formatCycleRow(
+  const rollover = await rolloverExpiredCycles(db, now)
+  const cycle = formatCycleRow(
     { id, number, name, description, starts_at: startsAt, ends_at: endsAt, created_at: createdAt },
     todayISO(now),
   )
+  return rollover.moved ? { ...cycle, rolledOver: rollover.moved, rollovers: rollover.rollovers } : cycle
 }
 
 export async function updateCycle(db, input, now = Date.now()) {
@@ -199,10 +277,12 @@ export async function updateCycle(db, input, now = Date.now()) {
     "UPDATE cycles SET name=?, description=?, starts_at=?, ends_at=? WHERE id=?",
     name, description, startsAt, endsAt, id,
   )
-  return formatCycleRow(
+  const rollover = await rolloverExpiredCycles(db, now)
+  const cycle = formatCycleRow(
     { ...existing, name, description, starts_at: startsAt, ends_at: endsAt },
     todayISO(now),
   )
+  return rollover.moved ? { ...cycle, rolledOver: rollover.moved, rollovers: rollover.rollovers } : cycle
 }
 
 export async function deleteCycle(db, id) {
@@ -318,23 +398,51 @@ export async function createTag(db, input, now = Date.now()) {
   return formatTagRow({ name, color, created_at: createdAt })
 }
 
-export async function updateTag(db, input) {
+export async function updateTag(db, input, now = Date.now()) {
   const io = adapter(db)
   const name = cleanTagName(input?.name)
   const existing = await io.first(
     "SELECT name,color,created_at FROM tags WHERE name=? COLLATE NOCASE", name)
-  if (!existing) throw orgError("Tag not found", 404)
+  if (!existing) {
+    if (input?.newName !== undefined && cleanTagName(input.newName).toLowerCase() !== name.toLowerCase()) {
+      throw orgError("Tag not found", 404)
+    }
+    const ticketRows = await safeAll(io,
+      "SELECT json_extract(payload,'$.labels') AS labels FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)")
+    let linearName = null
+    for (const row of ticketRows) {
+      for (const label of parseLabels(row.labels)) {
+        if (typeof label === "string" && label.trim().toLowerCase() === name.toLowerCase()) {
+          linearName = label.trim()
+          break
+        }
+      }
+      if (linearName) break
+    }
+    if (!linearName) throw orgError("Tag not found", 404)
+    const color = cleanColor(input?.color, "slate")
+    const createdAt = new Date(now).toISOString()
+    await io.run("INSERT INTO tags (name,color,created_at) VALUES (?,?,?)", linearName, color, createdAt)
+    return formatTagRow({ name: linearName, color, created_at: createdAt })
+  }
   const nextName = input?.newName !== undefined ? cleanTagName(input.newName) : existing.name
   const color = input?.color !== undefined
     ? cleanColor(input.color, existing.color) : existing.color
-  if (nextName.toLowerCase() !== existing.name.toLowerCase()) {
+  const renamed = nextName.toLowerCase() !== existing.name.toLowerCase()
+  if (renamed) {
     const clash = await io.first("SELECT name FROM tags WHERE name=? COLLATE NOCASE", nextName)
     if (clash) throw orgError("A tag with that name already exists", 409)
   }
   await io.run("UPDATE tags SET name=?, color=? WHERE name=? COLLATE NOCASE",
     nextName, color, existing.name)
-  await io.run("UPDATE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
-    nextName, existing.name)
+  if (renamed) {
+    await io.run("UPDATE OR IGNORE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
+      nextName, existing.name)
+    await io.run("DELETE FROM ticket_tags WHERE tag=? COLLATE NOCASE", existing.name)
+  } else {
+    await io.run("UPDATE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
+      nextName, existing.name)
+  }
   return formatTagRow({ ...existing, name: nextName, color })
 }
 
@@ -562,10 +670,10 @@ export function filterAndPage(items, org, {
   if (!["all", "any"].includes(tagMode)) throw orgError("Invalid tag filter mode")
   const tagKeys = normalizeTagFilter(tags)
 
-  const cycleStats = new Map(org.cycles.map(c => [c.id, { total: 0, completed: 0, inProgress: 0 }]))
+  const cycleStats = new Map(org.cycles.map(c => [c.id, { total: 0, completed: 0, inProgress: 0, incomplete: 0 }]))
   const folderCounts = new Map(org.folders.map(f => [f.id, 0]))
   const tagCounts = new Map(org.tags.map(t => [t.name.toLowerCase(), {
-    name: t.name, color: t.color, count: 0, custom: true,
+    name: t.name, color: t.color, count: 0, defined: true, linearCount: 0, customCount: 0,
   }]))
   let unassignedCycle = 0, unassignedFolder = 0
 
@@ -582,6 +690,7 @@ export function filterAndPage(items, org, {
         stats.total++
         if (!item.archived && DONE_STATUSES.has(item.status)) stats.completed++
         else if (!item.archived && IN_PROGRESS_STATUSES.has(item.status)) stats.inProgress++
+        if (!item.archived && !TERMINAL_STATUSES.has(item.status)) stats.incomplete++
       }
     } else unassignedCycle++
 
@@ -593,10 +702,15 @@ export function filterAndPage(items, org, {
       const key = tag.name.toLowerCase()
       let entry = tagCounts.get(key)
       if (!entry) {
-        entry = { name: tag.name, color: tag.color, count: 0, custom: tag.source !== "linear" }
+        entry = {
+          name: tag.name, color: tag.color, count: 0,
+          defined: false, linearCount: 0, customCount: 0,
+        }
         tagCounts.set(key, entry)
       }
       entry.count++
+      if (tag.source === "linear" || tag.source === "both") entry.linearCount++
+      if (tag.source === "custom" || tag.source === "both") entry.customCount++
     }
 
     if (cycleId) {
@@ -617,7 +731,7 @@ export function filterAndPage(items, org, {
 
   const page = pageOf(matched, lane, offset)
   const cycles = org.cycles.map(c => {
-    const stats = cycleStats.get(c.id) ?? { total: 0, completed: 0, inProgress: 0 }
+    const stats = cycleStats.get(c.id) ?? { total: 0, completed: 0, inProgress: 0, incomplete: 0 }
     return {
       ...c,
       ...stats,
@@ -625,7 +739,18 @@ export function filterAndPage(items, org, {
     }
   })
   const folders = org.folders.map(f => ({ ...f, count: folderCounts.get(f.id) ?? 0 }))
-  const tagList = [...tagCounts.values()].sort((a, b) =>
+  const tagList = [...tagCounts.values()].map(entry => {
+    const source = entry.linearCount > 0 && entry.customCount > 0 ? "both"
+      : entry.linearCount > 0 ? "linear" : "custom"
+    return {
+      name: entry.name,
+      color: entry.color,
+      count: entry.count,
+      custom: source !== "linear",
+      defined: entry.defined,
+      source,
+    }
+  }).sort((a, b) =>
     b.count - a.count || a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
 
   return {
@@ -667,6 +792,7 @@ export async function handleOrgAction(db, path, data) {
         case "update": return await updateCycle(db, data)
         case "delete": return await deleteCycle(db, data.id)
         case "rollover": return await rolloverCycle(db, data)
+        case "rollover-expired": return await rolloverExpiredCycles(db)
         default: throw orgError("Unknown cycle action")
       }
     case "/folders":

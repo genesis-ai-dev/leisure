@@ -1,8 +1,12 @@
 import links from "./.wrangler/decision-links.json"
 import { dashboard } from "./dash.mjs"
+import { rolloverExpiredCycles } from "./organize.mjs"
 
 export default {
   fetch(request, env) {
     return dashboard(request, env, links)
+  },
+  async scheduled(_event, env) {
+    await rolloverExpiredCycles(env.DB)
   },
 }

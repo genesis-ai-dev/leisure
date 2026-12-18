@@ -142,9 +142,19 @@ export function renderTags(tags, selectedTags) {
   nav.replaceChildren(...pills)
 }
 
-export function renderContextBar({ cycle, folder, editable, cycleCount }) {
+function ticketCountLabel(count) {
+  return count === 1 ? "1 ticket" : `${count} tickets`
+}
+
+function tagSourceLabel(tag) {
+  if (tag.source === "both") return "Linear + Custom"
+  if (tag.source === "linear") return "Linear"
+  return "Custom"
+}
+
+export function renderContextBar({ cycle, folder, tag, editable, cycleCount }) {
   const bar = document.getElementById("context-bar")
-  if (!cycle && !folder) {
+  if (!cycle && !folder && !tag) {
     bar.hidden = true
     bar.replaceChildren()
     return
@@ -174,6 +184,10 @@ export function renderContextBar({ cycle, folder, editable, cycleCount }) {
     }
     parts.push(top)
     if (cycle.description) parts.push(el("p", "context-desc", cycle.description))
+    if (cycle.status === "completed" && cycle.incomplete > 0) {
+      parts.push(el("p", "context-desc",
+        `${cycle.incomplete} incomplete ticket(s) will roll into the next cycle automatically once one is scheduled.`))
+    }
     const progress = el("div", "context-progress")
     const track = el("div", "progress-track")
     const fill = el("div", "progress-fill")
@@ -197,7 +211,202 @@ export function renderContextBar({ cycle, folder, editable, cycleCount }) {
     parts.push(top)
     if (folder.description) parts.push(el("p", "context-desc", folder.description))
   }
+  if (tag) {
+    const top = el("div", "context-top")
+    const pill = el("span", "tag-chip " + colorClass(tag.color))
+    pill.append(el("span", "badge-dot"), "#" + tag.name)
+    top.append(
+      pill,
+      el("span", "source-badge", tagSourceLabel(tag)),
+      el("span", "context-dates", ticketCountLabel(tag.count)),
+    )
+    if (editable) {
+      const actions = el("div", "context-actions")
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.dataset.editTag = tag.name
+      actions.append(editBtn)
+      if (tag.source === "custom" || tag.source === "both" || tag.defined) {
+        const label = tag.source === "custom" ? "Delete"
+          : tag.source === "both" ? "Remove custom" : "Reset color"
+        const delBtn = el("button", "mini-btn danger", label)
+        delBtn.dataset.deleteTag = tag.name
+        actions.append(delBtn)
+      }
+      top.append(actions)
+    }
+    parts.push(top)
+  }
   bar.replaceChildren(...parts)
+}
+
+export function renderManagePanel({ tab, cycles, folders, tags, filter = "", confirmKey = "" }) {
+  const tabLabels = [
+    ["tab-cycles", "cycles", `Cycles (${cycles.length})`],
+    ["tab-folders", "folders", `Folders (${folders.length})`],
+    ["tab-tags", "tags", `Tags (${tags.length})`],
+  ]
+  for (const [id, key, text] of tabLabels) {
+    const btn = document.getElementById(id)
+    btn.textContent = text
+    btn.setAttribute("aria-selected", String(tab === key))
+  }
+
+  const filterInput = document.getElementById("manage-filter")
+  const newBtn = document.getElementById("manage-new")
+  const hint = document.getElementById("manage-hint")
+  const list = document.getElementById("manage-list")
+
+  filterInput.hidden = tab !== "tags"
+  if (tab === "cycles") {
+    newBtn.textContent = "New cycle"
+    newBtn.dataset.manageNew = "cycle"
+    hint.textContent = "Incomplete tickets in expired cycles automatically roll into the next active or upcoming cycle."
+    hint.hidden = false
+    if (!cycles.length) {
+      list.replaceChildren(el("p", "manage-empty", "No cycles yet. Create your first cycle to plan work in timeboxes."))
+      return
+    }
+    const items = cycles.map(cycle => {
+      const row = el("div", "manage-item")
+      const main = el("div", "manage-item-main")
+      const titleRow = el("div", "manage-item-title")
+      titleRow.append(
+        el("span", "cycle-dot " + cycle.status),
+        el("strong", "", `#${cycle.number} ${cycle.name}`),
+        el("span", "context-badge " + cycle.status, cycle.status),
+      )
+      const meta = [
+        formatRange(cycle.startsAt, cycle.endsAt),
+        `${cycle.completed}/${cycle.total} done (${cycle.percent}%)`,
+      ]
+      if (cycle.status === "completed" && cycle.incomplete > 0) {
+        meta.push(`${cycle.incomplete} open awaiting next cycle`)
+      }
+      main.append(titleRow, el("div", "manage-item-meta", meta.join(" · ")))
+      if (cycle.description) main.append(el("div", "manage-item-desc", cycle.description))
+
+      const actions = el("div", "manage-item-actions")
+      const filterBtn = el("button", "mini-btn", "View")
+      filterBtn.type = "button"
+      filterBtn.dataset.manageFilterCycle = cycle.id
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.type = "button"
+      editBtn.dataset.editCycle = cycle.id
+      actions.append(filterBtn, editBtn)
+      if (cycles.length > 1) {
+        const rollBtn = el("button", "mini-btn", "Roll over")
+        rollBtn.type = "button"
+        rollBtn.dataset.rolloverCycle = cycle.id
+        actions.append(rollBtn)
+      }
+      const key = "cycle:" + cycle.id
+      const confirming = confirmKey === key
+      const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+        confirming ? "Confirm delete" : "Delete")
+      delBtn.type = "button"
+      delBtn.dataset.manageDeleteCycle = cycle.id
+      actions.append(delBtn)
+
+      row.append(main, actions)
+      return row
+    })
+    list.replaceChildren(...items)
+    return
+  }
+
+  if (tab === "folders") {
+    newBtn.textContent = "New folder"
+    newBtn.dataset.manageNew = "folder"
+    hint.textContent = "Each ticket can belong to one folder. Deleting a folder unassigns its tickets without deleting them."
+    hint.hidden = false
+    if (!folders.length) {
+      list.replaceChildren(el("p", "manage-empty", "No folders yet. Create folders to group tickets by theme or area."))
+      return
+    }
+    const items = folders.map(folder => {
+      const row = el("div", "manage-item")
+      const main = el("div", "manage-item-main")
+      const titleRow = el("div", "manage-item-title")
+      titleRow.append(
+        folderIcon(folder.color),
+        el("strong", "", folder.name),
+        el("span", "manage-item-count", ticketCountLabel(folder.count)),
+      )
+      main.append(titleRow)
+      if (folder.description) main.append(el("div", "manage-item-desc", folder.description))
+
+      const actions = el("div", "manage-item-actions")
+      const filterBtn = el("button", "mini-btn", "View")
+      filterBtn.type = "button"
+      filterBtn.dataset.manageFilterFolder = folder.id
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.type = "button"
+      editBtn.dataset.editFolder = folder.id
+      const key = "folder:" + folder.id
+      const confirming = confirmKey === key
+      const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+        confirming ? "Confirm delete" : "Delete")
+      delBtn.type = "button"
+      delBtn.dataset.manageDeleteFolder = folder.id
+      actions.append(filterBtn, editBtn, delBtn)
+
+      row.append(main, actions)
+      return row
+    })
+    list.replaceChildren(...items)
+    return
+  }
+
+  newBtn.textContent = "New tag"
+  newBtn.dataset.manageNew = "tag"
+  hint.textContent = "Custom tags can be renamed, recolored or deleted. Linear labels stay synced from Linear and can be recolored here."
+  hint.hidden = false
+  const needle = filter.trim().toLowerCase()
+  const visible = needle ? tags.filter(t => t.name.toLowerCase().includes(needle)) : tags
+  if (!visible.length) {
+    list.replaceChildren(el("p", "manage-empty",
+      tags.length ? "No tags match your filter." : "No tags yet. Create a custom tag to start labeling tickets."))
+    return
+  }
+  const items = visible.map(tag => {
+    const row = el("div", "manage-item")
+    const main = el("div", "manage-item-main")
+    const titleRow = el("div", "manage-item-title")
+    const pill = el("span", "tag-chip " + colorClass(tag.color))
+    pill.append(el("span", "badge-dot"), "#" + tag.name)
+    titleRow.append(
+      pill,
+      el("span", "source-badge", tagSourceLabel(tag)),
+      el("span", "manage-item-count", ticketCountLabel(tag.count)),
+    )
+    main.append(titleRow)
+
+    const actions = el("div", "manage-item-actions")
+    const filterBtn = el("button", "mini-btn", "Filter")
+    filterBtn.type = "button"
+    filterBtn.dataset.manageFilterTag = tag.name
+    const editBtn = el("button", "mini-btn", "Edit")
+    editBtn.type = "button"
+    editBtn.dataset.editTag = tag.name
+    actions.append(filterBtn, editBtn)
+
+    if (tag.source === "custom" || tag.source === "both" || tag.defined) {
+      const key = "tag:" + tag.name.toLowerCase()
+      const confirming = confirmKey === key
+      const defaultLabel = tag.source === "custom" ? "Delete"
+        : tag.source === "both" ? "Remove custom" : "Reset color"
+      const confirmLabel = tag.source === "linear" ? "Confirm reset" : "Confirm delete"
+      const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+        confirming ? confirmLabel : defaultLabel)
+      delBtn.type = "button"
+      delBtn.dataset.manageDeleteTag = tag.name
+      actions.append(delBtn)
+    }
+
+    row.append(main, actions)
+    return row
+  })
+  list.replaceChildren(...items)
 }
 
 export function renderFilterBar({ cycle, folder, cycleId, folderId, selectedTags, tagMode }) {

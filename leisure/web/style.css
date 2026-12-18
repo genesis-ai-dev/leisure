@@ -81,6 +81,12 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .org-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e3e8e2 }
 .section-head { justify-content: space-between; padding: 8px 6px 6px 12px }
 .section-head .team { padding: 0 }
+.section-actions { display: inline-flex; align-items: center; gap: 2px }
+.manage-btn {
+  padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 550;
+  color: var(--muted);
+}
+.manage-btn:hover { background: #dfe8e1; color: var(--pine) }
 .add-btn {
   display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
   color: var(--muted); font-size: 16px; line-height: 1; font-weight: 500;
@@ -173,6 +179,12 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 }
 .mini-btn.danger { color: #a33824 }
 .mini-btn.danger:hover { background: #fce9e4; color: #8c2a18; border-color: #f0c2b7 }
+.mini-btn.danger.confirming { background: #a33824; color: white; border-color: #a33824 }
+.mini-btn.danger.confirming:hover { background: #8c2a18; color: white; border-color: #8c2a18 }
+.source-badge {
+  font-size: 11px; font-weight: 550; padding: 1px 6px; border-radius: 999px;
+  background: #edf1ed; color: var(--muted);
+}
 
 .filter-bar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
@@ -300,7 +312,56 @@ dialog input, dialog select {
 dialog button + button { margin-left: 8px }
 dialog button[type=submit], dialog button:not([type]) { background: var(--pine); color: white }
 dialog button[type=submit]:hover { background: #0d463d; color: white }
+dialog input:disabled { background: var(--wash); color: var(--muted); cursor: not-allowed }
 .org-dialog h2 { font-size: 20px; margin: 0 0 16px }
+.manage-dialog { max-width: min(640px, 94vw); padding: 20px 22px }
+.manage-dialog button { text-align: center }
+.manage-dialog button + button { margin-left: 0 }
+.manage-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px }
+.manage-head h2 { margin: 0 }
+.icon-close {
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+  padding: 0; border: 1px solid transparent; background: transparent; color: var(--muted);
+  font-size: 20px; line-height: 1;
+}
+.icon-close:hover { background: var(--wash); color: var(--ink) }
+.manage-tabs {
+  display: flex; gap: 6px; border-bottom: 1px solid var(--rule); padding-bottom: 10px; margin-bottom: 12px;
+}
+.manage-tabs [role=tab] {
+  padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 550;
+  border: 1px solid transparent; background: transparent; color: var(--muted);
+}
+.manage-tabs [role=tab]:hover { background: var(--wash); color: var(--pine) }
+.manage-tabs [role=tab][aria-selected=true] {
+  background: var(--mint); color: var(--pine); border-color: #c3dfd2;
+}
+.manage-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px }
+.manage-dialog .manage-filter {
+  flex: 1; min-width: 0; width: auto; margin: 0; padding: 7px 10px; font-size: 13px;
+}
+.manage-dialog .primary-btn {
+  margin-left: auto; background: var(--pine); color: white; border-color: var(--pine);
+  padding: 7px 12px; font-size: 13px; white-space: nowrap;
+}
+.manage-dialog .primary-btn:hover { background: #0d463d; color: white }
+.manage-hint { margin: 0 0 8px; font-size: 12.5px }
+.manage-list {
+  display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow: auto;
+  overscroll-behavior: contain; padding-right: 2px;
+}
+.manage-empty { margin: 12px 0; text-align: center; font-size: 13px; color: var(--muted) }
+.manage-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: #fffefa;
+}
+.manage-item-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 220px }
+.manage-item-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13.5px }
+.manage-item-meta, .manage-item-count, .manage-item-desc { font-size: 12px; color: var(--muted) }
+.manage-item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.manage-dialog .mini-btn { padding: 4px 9px; font-size: 12px; font-weight: 550; border-radius: 6px }
+.manage-dialog .mini-btn:not(.danger) { background: white; color: var(--ink); border-color: #d7deda }
+.manage-dialog .mini-btn:not(.danger):hover { background: var(--wash); color: var(--pine) }
 .date-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
 .dialog-note { margin: 0 0 14px; font-size: 13px; color: var(--muted) }
 .form-error { margin: 0 0 10px; font-size: 13px; color: #a33824; min-height: 18px }
@@ -352,6 +413,7 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
   #sidebar { display: flex; gap: 2px; flex: none }
   .org-section { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0 0 0 6px; border-top: 0; border-left: 1px solid var(--rule); flex: none }
   .section-head { padding: 0 }
+  .manage-btn { display: none }
   .org-list, .tag-cloud { display: flex; flex-wrap: nowrap; gap: 4px; padding: 0 }
   .org-empty { display: none }
   .lane { width: auto; flex: none; padding: 8px 10px }

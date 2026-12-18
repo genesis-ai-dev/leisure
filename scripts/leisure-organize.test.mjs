@@ -10,8 +10,8 @@ import { explorer } from "../leisure/explorer.mjs"
 import { dashboard } from "../leisure/dash.mjs"
 import {
   addTicketTag, createCycle, createFolder, createTag, deleteCycle, deleteFolder, deleteTag,
-  enrichTicket, filterAndPage, loadOrgState, removeTicketTag, rolloverCycle,
-  setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
+  enrichTicket, filterAndPage, loadOrgState, nextCycleFor, removeTicketTag, rolloverCycle,
+  rolloverExpiredCycles, setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
 } from "../leisure/organize.mjs"
 import { fixture, site } from "./leisure-dash-fixture.mjs"
 import { sample } from "./leisure-sample.mjs"
@@ -272,6 +272,172 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(brief).toContain("Sprint Alpha")
       expect(brief).toContain("Backend")
       expect(brief).toContain("urgent")
+    } finally {
+      cleanup(dir)
+    }
+  })
+
+  it("automatically rolls incomplete tickets from expired cycles into the next cycle", async () => {
+    const dir = temp()
+    const db = openLedger(dir, true)
+    try {
+      const t1 = sample(1, { status: "Todo" })
+      const t2 = sample(2, { status: "Dispatched" })
+      const t3 = sample(3, { status: "Done" })
+      const t4 = sample(4, { status: "Canceled" })
+      const t5 = sample(5, { status: "Todo", archivedAt: "2026-12-01T00:00:00Z" })
+      install(db, snapshot([t1, t2, t3, t4, t5]))
+
+      const day1 = Date.parse("2026-12-10T12:00:00Z")
+      const expired1 = await createCycle(db, {
+        name: "Past 1", startsAt: "2026-11-01", endsAt: "2026-11-14",
+      }, day1)
+      const expired2 = await createCycle(db, {
+        name: "Past 2", startsAt: "2026-11-15", endsAt: "2026-11-28",
+      }, day1)
+
+      // Assign tickets while no next cycle exists yet
+      await setTicketCycle(db, "AQU-1", expired1.id, day1)
+      await setTicketCycle(db, "AQU-2", expired2.id, day1)
+      await setTicketCycle(db, "AQU-3", expired1.id, day1)
+      await setTicketCycle(db, "AQU-4", expired1.id, day1)
+      await setTicketCycle(db, "AQU-5", expired1.id, day1)
+
+      // With no active/upcoming cycle, nothing rolls over yet
+      expect((await rolloverExpiredCycles(db, day1)).moved).toBe(0)
+
+      // Creating an upcoming cycle automatically rolls both expired cycles' incomplete tickets into it
+      const upcoming = await createCycle(db, {
+        name: "Upcoming Sprint", startsAt: "2026-12-20", endsAt: "2026-12-31",
+      }, day1)
+      expect(upcoming.rolledOver).toBe(2)
+      expect(upcoming.rollovers).toHaveLength(2)
+
+      const afterUpcoming = await loadOrgState(db, "2026-12-10")
+      expect(filterAndPage(indexRows(db), afterUpcoming, { cycleId: upcoming.id }).numbers)
+        .toEqual([2, 1])
+      // Done, Canceled, and Archived tickets stay in Past 1
+      expect(filterAndPage(indexRows(db), afterUpcoming, { cycleId: expired1.id }).numbers)
+        .toEqual([5, 4, 3])
+      expect(filterAndPage(indexRows(db), afterUpcoming, { cycleId: expired2.id }).numbers)
+        .toEqual([])
+
+      // Idempotent on repeat run
+      expect((await rolloverExpiredCycles(db, day1)).moved).toBe(0)
+
+      // When time advances past Upcoming Sprint and a newer cycle exists, incomplete tickets roll again
+      const later = Date.parse("2027-01-03T12:00:00Z")
+      const nextActive = await createCycle(db, {
+        name: "January Sprint", startsAt: "2027-01-01", endsAt: "2027-01-14",
+      }, later)
+      expect(nextActive.rolledOver).toBe(2)
+
+      const afterJan = await loadOrgState(db, "2027-01-03")
+      expect(filterAndPage(indexRows(db), afterJan, { cycleId: nextActive.id }).numbers)
+        .toEqual([2, 1])
+      expect(filterAndPage(indexRows(db), afterJan, { cycleId: upcoming.id }).numbers)
+        .toEqual([])
+
+      // nextCycleFor prefers active cycle starting at/after expiry over broader overlapping active cycles
+      const sampleCycles = [
+        { id: "old", number: 1, startsAt: "2026-12-01", endsAt: "2026-12-14", status: "completed" },
+        { id: "quarter", number: 2, startsAt: "2026-12-01", endsAt: "2027-02-28", status: "active" },
+        { id: "sprint2", number: 3, startsAt: "2026-12-15", endsAt: "2026-12-28", status: "active" },
+        { id: "sprint3", number: 4, startsAt: "2026-12-29", endsAt: "2027-01-11", status: "upcoming" },
+      ]
+      expect(nextCycleFor(sampleCycles, sampleCycles[0], "2026-12-18")?.id).toBe("sprint2")
+    } finally {
+      db.close()
+      cleanup(dir)
+    }
+  })
+
+  it("rolls expired cycles automatically on hosted dashboard reads and supports Linear label color updates", async () => {
+    const rows = [
+      sample(1, { status: "Todo", labels: ["Backend"] }),
+      sample(2, { status: "Done", labels: ["Backend"] }),
+    ]
+    const hosted = fixture(rows)
+    hosted.gate.status = 200
+    let cookie = ""
+    const call = (path, body = {}) => dashboard(new Request(site + path, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { Origin: site, "Content-Type": "application/json", cookie },
+    }), hosted.env)
+    try {
+      const login = await call("/login", { username: "qa", password: "secret" })
+      cookie = login.headers.get("set-cookie").split(";")[0]
+
+      // Create an expired cycle and assign both tickets to it
+      const past = await (await call("/cycles", {
+        action: "create", name: "Old Sprint", startsAt: "2020-01-01", endsAt: "2020-01-14",
+      })).json()
+      expect((await call("/ticket", { action: "set-cycle", id: "AQU-1", cycleId: past.id })).status).toBe(200)
+      expect((await call("/ticket", { action: "set-cycle", id: "AQU-2", cycleId: past.id })).status).toBe(200)
+
+      // Creating a future/active cycle automatically rolls AQU-1 (Todo) while keeping AQU-2 (Done)
+      const next = await (await call("/cycles", {
+        action: "create", name: "Current Sprint", startsAt: "2026-01-01", endsAt: "2099-12-31",
+      })).json()
+      expect(next.rolledOver).toBe(1)
+
+      const inNext = await (await call("/list", { cycleId: next.id })).json()
+      expect(inNext.rows.map(r => r.id)).toEqual(["AQU-1"])
+      const inPast = await (await call("/list", { cycleId: past.id })).json()
+      expect(inPast.rows.map(r => r.id)).toEqual(["AQU-2"])
+
+      // Assign AQU-1 back into expired cycle directly, then confirm /list auto-rolls it back into next
+      expect((await call("/ticket", { action: "set-cycle", id: "AQU-1", cycleId: past.id })).status).toBe(200)
+      const autoList = await (await call("/list", { cycleId: next.id })).json()
+      expect(autoList.rows.map(r => r.id)).toEqual(["AQU-1"])
+      expect(autoList.rollovers).toHaveLength(1)
+      expect(autoList.rollovers[0]).toMatchObject({ fromId: past.id, toId: next.id, moved: 1 })
+
+      // Customize color on a Linear-only label and reset it without removing Linear label
+      const recolored = await call("/tags", { action: "update", name: "Backend", color: "teal" })
+      expect(recolored.status).toBe(200)
+      expect(await recolored.json()).toMatchObject({ name: "Backend", color: "teal" })
+
+      const tagList = await (await call("/list")).json()
+      const backendTag = tagList.tags.find(t => t.name === "Backend")
+      expect(backendTag).toMatchObject({ color: "teal", source: "linear", defined: true, count: 2 })
+
+      // Cannot rename a non-existent tag
+      const badRename = await call("/tags", { action: "update", name: "NoSuchTag", newName: "Other" })
+      expect(badRename.status).toBe(404)
+
+      // Deleting color override restores default slate while Linear label persists
+      expect((await call("/tags", { action: "delete", name: "Backend" })).status).toBe(200)
+      const afterReset = await (await call("/list")).json()
+      expect(afterReset.tags.find(t => t.name === "Backend"))
+        .toMatchObject({ color: "slate", source: "linear", defined: false, count: 2 })
+    } finally {
+      hosted.close()
+    }
+  })
+
+  it("auto-rolls expired cycles via CLI and supports aq cycle rollover without args", () => {
+    const dir = temp()
+    const db = openLedger(dir, true)
+    install(db, snapshot([
+      sample(20, { status: "Todo" }),
+      sample(21, { status: "Done" }),
+    ]))
+    db.close()
+    const run = (...args) => execFileSync(process.execPath, [cli, ...args], {
+      env: { ...process.env, LEISURE_HOME: dir, NODE_NO_WARNINGS: "1" },
+      encoding: "utf8",
+    })
+    try {
+      run("cycle", "create", "Expired Sprint", "--start", "2020-01-01", "--end", "2020-01-14")
+      run("cycle", "assign", "AQU-20", "1")
+      run("cycle", "assign", "AQU-21", "1")
+      run("cycle", "create", "Active Sprint", "--start", "2026-01-01", "--end", "2099-12-31")
+      const inActive = JSON.parse(run("list", "--cycle", "2", "--json"))
+      expect(inActive.result.map(t => t.id)).toEqual(["AQU-20"])
+      const inExpired = JSON.parse(run("list", "--cycle", "1", "--json"))
+      expect(inExpired.result.map(t => t.id)).toEqual(["AQU-21"])
+      expect(run("cycle", "rollover")).toContain("No expired cycles needed rollover")
     } finally {
       cleanup(dir)
     }

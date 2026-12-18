@@ -9,8 +9,9 @@ import { formatBrief, formatCycles, formatFolders, formatList, formatTags } from
 import { cacheFiles } from "./files.mjs"
 import {
   addTicketTag, createCycle, createFolder, createTag, deleteCycle, deleteFolder, deleteTag,
-  enrichTicket, filterAndPage, findCycle, findFolder, loadOrgState, removeTicketTag,
-  rolloverCycle, setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
+  enrichTicket, filterAndPage, findCycle, findFolder, loadOrgState, nextCycleFor,
+  planExpiredRollover, removeTicketTag, rolloverCycle, rolloverExpiredCycles,
+  setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
 } from "./organize.mjs"
 
 const help = `Leisure · Linear ticket mirror with local organization
@@ -29,11 +30,11 @@ const help = `Leisure · Linear ticket mirror with local organization
   aq list [status]         List tickets (filter by status, --cycle, --folder, --tag)
   aq next                  Preview eligible work without claiming it
   aq cycles                List cycles and progress
-  aq cycle <action> ...    create, update, show, assign, unassign, rollover, delete
+  aq cycle <action> ...    create, update, show, assign, unassign, rollover [from [to]], delete
   aq folders               List folders and ticket counts
   aq folder <action> ...   create, rename, update, show, assign, unassign, delete
   aq tags                  List all tags (Linear labels + custom tags)
-  aq tag <action> ...      add, remove, create, rename, delete
+  aq tag <action> ...      add, remove, create, rename, update, delete
   --cycle <ref|none>       Filter list/search by cycle number, name, ID or "none"
   --folder <ref|none>      Filter list/search by folder name, ID or "none"
   --tag <name>             Filter list/search by tag (repeatable)
@@ -71,6 +72,24 @@ async function filteredTickets(db, { query = "", status = "", cycle, folder, tag
   return numbers.slice(0, limit).map(n => enrichTicket(ticket(db, String(n)), org))
 }
 
+async function autoRollover(db, isWrite = false) {
+  if (isWrite) return await rolloverExpiredCycles(db)
+  const plan = await planExpiredRollover(db)
+  if (!plan.moves.length) return { moved: 0, rollovers: [] }
+  const writer = openLedger(home, true)
+  try {
+    writer.exec("BEGIN IMMEDIATE")
+    const result = await rolloverExpiredCycles(writer)
+    writer.exec("COMMIT")
+    return result
+  } catch (err) {
+    if (writer.isTransaction) writer.exec("ROLLBACK")
+    throw err
+  } finally {
+    writer.close()
+  }
+}
+
 async function runOrgCli(cmd, args, values, limit) {
   const action = cmd === "cycles" || cmd === "folders" || cmd === "tags"
     ? "list" : (args[0] || "list")
@@ -83,6 +102,9 @@ async function runOrgCli(cmd, args, values, limit) {
   try {
     const info = meta(db)
     if (!info) throw new Error("Run aq sync first")
+    if (!(kind === "cycle" && action === "rollover" && rest.length === 0)) {
+      await autoRollover(db, write)
+    }
     const print = (result, formatted) => show(values.json
       ? JSON.stringify({ snapshot: info, result }) : formatted)
 
@@ -133,9 +155,16 @@ async function runOrgCli(cmd, args, values, limit) {
         return print(res, `Removed ${rest[0]} from its cycle`)
       }
       if (action === "rollover") {
+        if (rest.length === 0) {
+          const res = await rolloverExpiredCycles(db)
+          const lines = res.rollovers.map(r =>
+            `Rolled over ${r.moved} incomplete ticket(s) from #${r.fromNumber} ${r.fromName} to #${r.toNumber} ${r.toName}`)
+          return print(res, lines.join("\n") || "No expired cycles needed rollover")
+        }
         const org = await loadOrgState(db)
         const from = findCycle(org.cycles, rest[0])
-        const to = findCycle(org.cycles, rest[1])
+        const to = rest[1] ? findCycle(org.cycles, rest[1]) : nextCycleFor(org.cycles, from)
+        if (!to) throw new Error("No next cycle available to roll into")
         const res = await rolloverCycle(db, { fromId: from.id, toId: to.id })
         return print(res, `Rolled over ${res.moved} incomplete ticket(s) from #${from.number} to #${to.number}`)
       }
@@ -301,6 +330,7 @@ async function main() {
       const data = await download(token)
       if (values.files) await cacheFiles(join(home, "files"), data.rows, token)
       install(db, data, before?.digest)
+      await rolloverExpiredCycles(db)
     }
     if (cmd === "verify" || cmd === "sync") {
       const report = audit(db)
@@ -310,6 +340,9 @@ async function main() {
           rows.map(row => JSON.parse(row.payload)))
       }
       return show(JSON.stringify(report, null, 2))
+    }
+    if (["brief", "search", "list"].includes(cmd)) {
+      await autoRollover(db, false)
     }
     db.exec("BEGIN")
     const hasOrgFilters = !!(values.cycle || values.folder || values.tag?.length)

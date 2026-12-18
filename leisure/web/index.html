@@ -123,9 +123,12 @@
   <dialog id="tag-dialog" class="org-dialog" aria-labelledby="tag-dialog-title">
     <form id="tag-form">
       <h2 id="tag-dialog-title">New tag</h2>
+      <input id="tag-original" type="hidden">
+      <input id="tag-source" type="hidden">
       <label>Tag name
         <input id="tag-name" required maxlength="48" placeholder="e.g. urgent, backend" autocomplete="off">
       </label>
+      <p id="tag-note" class="dialog-note" hidden></p>
       <fieldset class="swatches">
         <legend>Color</legend>
         <div id="tag-colors" class="swatch-row"></div>
@@ -137,6 +140,25 @@
       </div>
     </form>
   </dialog>
+  <dialog id="manage-dialog" class="org-dialog manage-dialog" aria-labelledby="manage-dialog-title">
+    <div class="manage-head">
+      <h2 id="manage-dialog-title">Manage organization</h2>
+      <button id="manage-close" type="button" class="icon-close" aria-label="Close">×</button>
+    </div>
+    <div class="manage-tabs" role="tablist" aria-label="Organization sections">
+      <button id="tab-cycles" type="button" role="tab" data-manage-tab="cycles" aria-selected="true">Cycles</button>
+      <button id="tab-folders" type="button" role="tab" data-manage-tab="folders" aria-selected="false">Folders</button>
+      <button id="tab-tags" type="button" role="tab" data-manage-tab="tags" aria-selected="false">Tags</button>
+    </div>
+    <div class="manage-toolbar">
+      <input id="manage-filter" type="search" class="manage-filter" placeholder="Filter tags…"
+        aria-label="Filter tags" autocomplete="off" spellcheck="false" hidden>
+      <button id="manage-new" type="button" class="primary-btn">New cycle</button>
+    </div>
+    <p id="manage-hint" class="dialog-note manage-hint" hidden></p>
+    <p id="manage-error" class="form-error" role="status"></p>
+    <div id="manage-list" class="manage-list" role="tabpanel"></div>
+  </dialog>
   <datalist id="tag-suggestions"></datalist>
   <main id="workspace">
     <div class="rail">
@@ -146,21 +168,30 @@
         <section class="org-section" aria-labelledby="cycles-heading">
           <div class="section-head">
             <span id="cycles-heading" class="team">Cycles</span>
-            <button id="new-cycle" class="add-btn" title="New cycle" aria-label="New cycle" hidden>+</button>
+            <span class="section-actions">
+              <button id="manage-cycles" class="manage-btn" data-open-manage="cycles" title="Manage cycles" aria-label="Manage cycles" hidden>Manage</button>
+              <button id="new-cycle" class="add-btn" title="New cycle" aria-label="New cycle" hidden>+</button>
+            </span>
           </div>
           <nav id="cycles-nav" class="org-list" aria-label="Cycles"></nav>
         </section>
         <section class="org-section" aria-labelledby="folders-heading">
           <div class="section-head">
             <span id="folders-heading" class="team">Folders</span>
-            <button id="new-folder" class="add-btn" title="New folder" aria-label="New folder" hidden>+</button>
+            <span class="section-actions">
+              <button id="manage-folders" class="manage-btn" data-open-manage="folders" title="Manage folders" aria-label="Manage folders" hidden>Manage</button>
+              <button id="new-folder" class="add-btn" title="New folder" aria-label="New folder" hidden>+</button>
+            </span>
           </div>
           <nav id="folders-nav" class="org-list" aria-label="Folders"></nav>
         </section>
         <section class="org-section" aria-labelledby="tags-heading">
           <div class="section-head">
             <span id="tags-heading" class="team">Tags</span>
-            <button id="new-tag" class="add-btn" title="New tag" aria-label="New tag" hidden>+</button>
+            <span class="section-actions">
+              <button id="manage-tags" class="manage-btn" data-open-manage="tags" title="Manage tags" aria-label="Manage tags" hidden>Manage</button>
+              <button id="new-tag" class="add-btn" title="New tag" aria-label="New tag" hidden>+</button>
+            </span>
           </div>
           <div id="tags-nav" class="tag-cloud" role="group" aria-label="Filter by tags"></div>
         </section>

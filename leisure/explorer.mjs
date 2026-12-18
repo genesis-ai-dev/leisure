@@ -11,7 +11,8 @@ import {
   download, home, indexRows, install, matches, memoryReplica, openLedger, origin,
 } from "./local.mjs"
 import {
-  enrichTicket, filterAndPage, handleOrgAction, loadOrgState, summarizeRow,
+  enrichTicket, filterAndPage, handleOrgAction, loadOrgState,
+  planExpiredRollover, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
 
 const assets = new Map([
@@ -149,10 +150,37 @@ async function input(req) {
   return JSON.parse(body)
 }
 
+async function maybeRolloverExpired(dir, db) {
+  const plan = await planExpiredRollover(db)
+  if (!plan.moves.length) return { moved: 0, rollovers: [] }
+  const writer = openLedger(dir, true)
+  try {
+    writer.exec("BEGIN IMMEDIATE")
+    const result = await rolloverExpiredCycles(writer)
+    writer.exec("COMMIT")
+    return result
+  } catch (err) {
+    if (writer.isTransaction) writer.exec("ROLLBACK")
+    throw err
+  } finally {
+    writer.close()
+  }
+}
+
 export async function explorer({ dir = home, account = false, request = fetch } = {}) {
   if (!account) {
     openLedger(dir).close()
-    openLedger(dir, true).close()
+    const initDb = openLedger(dir, true)
+    try {
+      initDb.exec("BEGIN IMMEDIATE")
+      await rolloverExpiredCycles(initDb)
+      initDb.exec("COMMIT")
+    } catch (err) {
+      if (initDb.isTransaction) initDb.exec("ROLLBACK")
+      throw err
+    } finally {
+      initDb.close()
+    }
   }
   const session = account ? accountSession(request) : null
   const key = randomBytes(32).toString("hex")
@@ -216,6 +244,7 @@ export async function explorer({ dir = home, account = false, request = fetch } 
       if (session && !granted) return reply(401, { account: true })
       const db = session ? granted.db : openLedger(dir)
       try {
+        const rolled = session ? { moved: 0, rollovers: [] } : await maybeRolloverExpired(dir, db)
         db.exec("BEGIN")
         const { snapshot } = read(db, "status")
         if (data.digest && data.digest !== snapshot.digest) return reply(409)
@@ -234,8 +263,11 @@ export async function explorer({ dir = home, account = false, request = fetch } 
             check = { checked, stale, flags: flags.length }
           } catch { /* A reader without a monitor has only a capture time. */ }
         }
-        return reply(200, { ...await browse(db, data), snapshot, check, account,
-          editable: !session, changed: granted?.changed })
+        return reply(200, {
+          ...await browse(db, data), snapshot, check, account,
+          editable: !session, changed: granted?.changed,
+          ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
+        })
       } finally {
         if (db.isTransaction) db.exec("ROLLBACK")
         if (!session) db.close()
