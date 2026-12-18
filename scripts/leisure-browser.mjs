@@ -1,0 +1,185 @@
+// Standalone tooling smoke test. No live app, real account or operator data.
+import { chromium, expect } from "@playwright/test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { dashboard } from "../leisure/dash.mjs"
+import { fixture, site } from "./leisure-dash-fixture.mjs"
+import { sample } from "./leisure-sample.mjs"
+import { explorer } from "../leisure/explorer.mjs"
+import { install, openLedger } from "../leisure/local.mjs"
+import { snapshot } from "../leisure/snapshot.mjs"
+
+const dir = mkdtempSync(join(tmpdir(), "leisure-browser-"))
+process.env.LEISURE_DECISIONS_DIR = dir
+writeFileSync(join(dir, "0021-example.md"), "# 0021 Example decision\nAQU-101\n")
+const local = openLedger(dir, true)
+const rows = Array.from({ length: 54 }, (_, n) => sample(n + 1))
+rows.push(sample(101, {
+  title: "Review the example project", assignee: "Ada", project: "Editor",
+  description: "Test the workflow. <img src=x onerror=alert(1)>",
+  attachments: [
+    { title: "Test pull", url: "https://github.com/example-org/example-project/pull/1?test" },
+    { title: "Invalid", url: "javascript:alert(1)" },
+  ],
+  relations: { blockedBy: [], relatedTo: [{ id: "AQU-3", title: "Offline notebook 3" }] },
+}), sample(90, { archivedAt: rows[0].updatedAt, status: "Done" }))
+install(local, snapshot(rows))
+local.close()
+const { url, server } = await explorer({ dir })
+let browser
+try {
+  browser = await chromium.launch()
+  const page = await browser.newPage()
+  const errors = [], external = []
+  page.on("pageerror", err => errors.push(err.message))
+  await page.route("**/*", route => {
+    if (new URL(route.request().url()).origin === new URL(url).origin) return route.continue()
+    external.push(route.request().url())
+    return route.abort()
+  })
+  await page.goto(url)
+  const detail = page.locator("#detail")
+  await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
+  await expect(detail.getByRole("link", { name: "Open in Linear" }))
+    .toHaveAttribute("href", "https://linear.app/example-workspace/issue/AQU-101")
+  await expect(detail.getByRole("link", { name: /0021/ })).toBeVisible()
+  await expect(detail.getByRole("link", { name: /0021/ })).toHaveAttribute(
+    "href", "https://github.com/example-org/example-project/blob/dev/docs/decisions/0021-example.md",
+  )
+  await detail.getByText("Attachments").click()
+  await expect(detail.getByRole("link", { name: "Test pull" }))
+    .toHaveAttribute("href", "https://github.com/example-org/example-project/pull/1")
+  await expect(detail.getByRole("link", { name: "Invalid" })).toHaveCount(0)
+  await expect(detail.locator("img")).toHaveCount(0)
+  await expect(detail).toContainText("<img")
+  expect(new URL(page.url()).hash).toBe("")
+  await page.getByText("Status history").click()
+  await expect(detail.locator("details[open] time").last()).toBeVisible()
+  await detail.getByRole("button", { name: /AQU-3/ }).click()
+  await expect(detail.getByRole("heading")).toHaveText("Offline notebook 3")
+  await page.getByRole("button", { name: /Show more/ }).click()
+  await expect(page.locator("#list button")).toHaveCount(56)
+  await page.keyboard.press("/")
+  const search = page.getByRole("searchbox")
+  await expect(search).toBeFocused()
+  await search.fill("notebook 2")
+  await expect(detail.getByRole("heading")).toHaveText("Offline notebook 29")
+  await page.keyboard.press("ArrowDown")
+  await expect(detail.getByRole("heading")).toHaveText("Offline notebook 28")
+  await search.press("Enter")
+  await expect(detail).toBeFocused()
+  await expect(detail.getByRole("heading")).toHaveText("Offline notebook 28")
+  await search.fill("AQU-2")
+  await search.press("Enter")
+  await expect(detail.getByRole("heading")).toHaveText("Offline notebook 2")
+  await search.fill("")
+  await page.getByRole("button", { name: /^Archived/ }).click()
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await expect(detail.getByRole("heading")).toHaveText("Offline notebook 90")
+  await page.reload()
+  await expect(page.locator("#list button")).toHaveCount(50)
+  await page.setViewportSize({ width: 375, height: 740 })
+  await page.locator("#list button").first().click()
+  await expect(detail.getByRole("heading")).toBeVisible()
+  await page.getByRole("button", { name: "Tickets", exact: true }).click()
+  await expect(page.locator("#list button").first()).toBeVisible()
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByRole("button", { name: "Refresh tickets" }).click()
+  await expect(page.locator("#status")).toBeEmpty()
+  const data = snapshot([sample(77)])
+  let granted = false
+  const online = await explorer({ account: true, request: async url => {
+    switch (new URL(url).pathname) {
+      case "/api/v2/auth/token": return Response.json({ access_token: "eyJsample.test.sig" })
+      case "/api/v2/auth/logout": return Response.json({})
+      case "/v1/snapshot": return granted ? Response.json(data.meta) : new Response(null, { status: 401 })
+      case "/v1/tickets": return Response.json({ ...data.meta, issues: data.rows })
+      default: throw new Error("Unexpected request")
+    }
+  } })
+  try {
+    const login = await browser.newPage()
+    await login.goto(online.url)
+    const dialog = login.getByRole("dialog")
+    await expect(dialog).toBeVisible()
+    await login.getByLabel("Username or email").fill("example")
+    await login.getByLabel("Password").fill("synthetic")
+    await dialog.getByRole("button", { name: "Sign in" }).click()
+    await expect(dialog).toContainText("Could not load Leisure")
+    await expect(login.getByLabel("Password")).toHaveValue("")
+    granted = true
+    await login.getByLabel("Password").fill("synthetic")
+    await dialog.getByRole("button", { name: "Sign in" }).click()
+    await expect(login.locator("#detail")).toContainText("Offline notebook 77")
+    await login.getByRole("button", { name: "Sign out" }).click()
+    await expect(login.locator("#status")).toContainText("Signed out.")
+    await expect(login.locator("body")).not.toContainText("Offline notebook 77")
+  } finally { online.server.close() }
+  const hosted = fixture(rows)
+  const context = await browser.newContext({ serviceWorkers: "block" })
+  try {
+    // Only synthetic identity and data. Never send credentials to the network.
+    await context.route("**/*", async route => {
+      const request = route.request()
+      if (new URL(request.url()).origin !== site) {
+        external.push(request.url())
+        return route.abort()
+      }
+      const response = await dashboard(new Request(request.url(), {
+        method: request.method(), headers: await request.allHeaders(), body: request.postData(),
+      }), hosted.env)
+      return route.fulfill({
+        status: response.status, headers: Object.fromEntries(response.headers),
+        body: Buffer.from(await response.arrayBuffer()),
+      })
+    })
+    const tab = await context.newPage()
+    tab.on("pageerror", err => errors.push(err.message))
+    await tab.goto(site + "/#ignore-device-keys")
+    const form = tab.getByRole("dialog")
+    await expect(form).toBeVisible()
+    await tab.getByLabel("Username or email").fill("qa")
+    const submit = async () => {
+      await tab.getByLabel("Password").fill("synthetic")
+      await form.getByRole("button", { name: "Sign in" }).click()
+    }
+    await submit()
+    await expect(form).toContainText("Check your sign-in details")
+    await expect(tab.getByLabel("Password")).toHaveValue("")
+    hosted.gate.status = 200
+    await submit()
+    await expect(tab.locator("#detail")).toContainText(rows[54].title)
+    expect(await tab.evaluate(() => [document.cookie, sessionStorage.length, localStorage.length]))
+      .toEqual(["", 0, 0])
+    await tab.getByRole("searchbox").fill("AQU-2")
+    await expect(tab.locator("#detail")).toContainText("Offline notebook 2")
+    const sibling = await context.newPage()
+    await sibling.goto(site)
+    await expect(sibling.locator("#list button")).toHaveCount(50)
+    await tab.getByRole("button", { name: "Sign out" }).click()
+    await expect(sibling.getByRole("dialog")).toBeVisible()
+    await expect(sibling.locator("#list button")).toHaveCount(0)
+    await expect(tab.locator("#detail")).not.toContainText("Offline notebook 2")
+    expect(await context.cookies(site)).toEqual([])
+    await tab.reload()
+    await expect(form).toBeVisible()
+    await tab.getByLabel("Username or email").fill("qa")
+    await submit()
+    await expect(tab.locator("#detail")).toContainText(rows[54].title)
+    hosted.gate.status = 403
+    await tab.getByRole("button", { name: "Refresh tickets" }).click()
+    await expect(form).toBeVisible()
+    await expect(tab.locator("body")).not.toContainText(rows[54].title)
+  } finally {
+    await context.close()
+    hosted.close()
+  }
+  expect(errors).toEqual([])
+  expect(external).toEqual([])
+  console.log("Leisure explorer passed desktop, mobile and simulated sign-in checks.")
+} finally {
+  await browser?.close()
+  server.close()
+  rmSync(dir, { recursive: true, force: true })
+}

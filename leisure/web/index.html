@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Leisure · Team tickets</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#11584e"/>
+        <circle cx="24" cy="11" r="4" fill="#ffcf80"/>
+        <path d="M6 22Q11 10 17 18T30 17" stroke="#fffbee" stroke-width="2.5"/>
+        <path d="M7 27Q11 17 17 24T29 24" stroke="#90d6bb" stroke-width="2.5"/>
+      </svg>
+      Leisure
+    </div>
+    <label class="search">
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4 4"/>
+      </svg>
+      <input id="search" type="search" placeholder="Search tickets"
+        aria-label="Search tickets" autocomplete="off" spellcheck="false">
+      <kbd>/</kbd>
+    </label>
+    <div class="sync">
+      <span id="freshness"></span>
+      <button id="refresh" title="Refresh tickets" aria-label="Refresh tickets">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M3 8a7 7 0 0 1 12-3l2 2m0-5v5h-5m5 5a7 7 0 0 1-12 3l-2-2m0 5v-5h5"/>
+        </svg>
+      </button>
+      <span class="readonly">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <rect x="4.5" y="9" width="11" height="8" rx="2"/>
+          <path d="M7 9V6a3 3 0 1 1 6 0v3"/>
+        </svg>
+        Linear · Read only
+      </span>
+    </div>
+  </header>
+  <div id="status" role="status" aria-live="polite"></div>
+  <dialog id="signin" aria-labelledby="signin-title">
+    <form id="login">
+      <h2 id="signin-title">Sign in to Leisure</h2>
+      <p id="intro">You need an account with Leisure reader access.
+        This session keeps tickets in memory until you sign out.</p>
+      <label>Username or email
+        <input id="user" autocomplete="username" required maxlength="320">
+      </label>
+      <label>Password
+        <input id="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="message" role="status"></p>
+      <button id="submit" type="submit">Sign in</button>
+      <button id="cancel" type="button">Cancel</button>
+    </form>
+  </dialog>
+  <main id="workspace">
+    <div class="rail">
+      <div class="team">Tickets</div>
+      <nav id="sidebar" aria-label="Ticket views"></nav>
+      <button id="account">Sign in</button>
+    </div>
+    <section class="inbox" aria-labelledby="heading">
+      <div class="list-head">
+        <h1 id="heading">All tickets</h1>
+        <span id="count"></span>
+        <span class="keys"><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
+      </div>
+      <div class="results">
+        <div id="list"></div>
+        <button id="more" hidden>Show more tickets</button>
+      </div>
+    </section>
+    <article class="reader" aria-label="Ticket">
+      <button id="back">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 4-6 6 6 6"/></svg>
+        Tickets
+      </button>
+      <div id="detail" tabindex="-1"></div>
+    </article>
+  </main>
+</body>
+</html>

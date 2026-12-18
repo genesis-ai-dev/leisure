@@ -1,0 +1,227 @@
+import { auth } from "./deployment.mjs"
+import { decisionsBase } from "./web/site.mjs"
+import { pageOf } from "./page.mjs"
+import { randomBytes } from "node:crypto"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { createServer } from "node:http"
+import { once } from "node:events"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { comparison, read } from "./client.mjs"
+import { download, home, install, matches, memoryReplica, openLedger, origin } from "./local.mjs"
+
+const assets = new Map([
+  ["/", ["index.html", "text/html"]],
+  ["/style.css", ["style.css", "text/css"]],
+  ["/site.mjs", ["site.mjs", "text/javascript"]],
+  ["/app.mjs", ["app.mjs", "text/javascript"]],
+  ["/views.mjs", ["views.mjs", "text/javascript"]],
+])
+
+export function decisions() {
+  const index = new Map()
+  const dir = process.env.LEISURE_DECISIONS_DIR ||
+    fileURLToPath(new URL("../docs/decisions", import.meta.url))
+  if (!process.env.LEISURE_DECISIONS_DIR && !existsSync(dir)) return index
+  for (const file of readdirSync(dir, { withFileTypes: true })) {
+    if (!file.isFile() || !/^\d{4}-[a-z0-9-]+\.md$/.test(file.name)) continue
+    const adr = readFileSync(join(dir, file.name), "utf8")
+    const title = adr.split("\n", 1)[0].replace(/^#\s*/, "")
+    const url = decisionsBase + file.name
+    for (const id of new Set(adr.match(/\bAQU-\d+\b/g))) {
+      if (!index.has(id)) index.set(id, [])
+      index.get(id).push({ title, url })
+    }
+  }
+  return index
+}
+
+function browse(db, { query = "", lane = "All tickets", offset = 0 }) {
+  if (typeof query !== "string" || query.length > 512 ||
+      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid search")
+  const found = query.trim() ? matches(db, query)
+    : db.prepare("SELECT number,status,archived FROM tickets ORDER BY number DESC").all()
+  const { numbers, ...page } = pageOf(found, lane, offset)
+  const rows = numbers.map(number => {
+    const { id, title, status, archivedAt, updatedAt, assignee } =
+      read(db, "brief", String(number)).result
+    return { id, title, status, archivedAt, updatedAt, assignee }
+  })
+  return { ...page, rows }
+}
+
+// A single browser launch is either the owner's offline device or an
+// account session. Account mode never opens the device database or token.
+function accountSession(request) {
+  let session, generation = 0
+  async function revoke(token) {
+    if (!token) return
+    try {
+      await request(auth + "logout", {
+        method: "POST", headers: { Authorization: "Bearer " + token },
+        redirect: "error", signal: AbortSignal.timeout(5000),
+      })
+    } catch { /* Local sign-out still clears the session when offline. */ }
+  }
+  function clear() {
+    generation++
+    const previous = session
+    session = undefined
+    previous?.db.close()
+    return revoke(previous?.token)
+  }
+  async function login({ username, password }) {
+    if (session || !username || !password ||
+        typeof username !== "string" || typeof password !== "string") return false
+    const attempt = ++generation
+    let token, db
+    try {
+      const response = await request(auth + "token", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, migration_handshake: true }),
+        redirect: "error", signal: AbortSignal.timeout(20000),
+      })
+      if (!response.ok) return false
+      const { access_token } = await response.json()
+      if (!/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(access_token)) return false
+      token = access_token
+      const data = await download(token, request)
+      if (attempt !== generation) throw new Error("Canceled")
+      db = memoryReplica()
+      install(db, data)
+      db.exec("PRAGMA query_only=ON")
+      session = { db, token }
+      return true
+    } catch {
+      db?.close()
+      await revoke(token)
+      return false
+    }
+  }
+  async function authorize(refresh) {
+    const current = session
+    if (!current) return
+    try {
+      const response = await request(origin + "/v1/snapshot", {
+        headers: { Authorization: "Bearer " + current.token },
+        redirect: "error", signal: AbortSignal.timeout(15000),
+      })
+      if (!response.ok) throw new Error("Denied")
+      const { digest } = await response.json()
+      if (current !== session) return
+      const changed = digest !== read(current.db, "status").snapshot.digest
+      if (changed && refresh) {
+        const data = await download(current.token, request)
+        if (current !== session) return
+        const next = memoryReplica()
+        try {
+          install(next, data)
+          next.exec("PRAGMA query_only=ON")
+        } catch (err) {
+          next.close()
+          throw err
+        }
+        current.db.close()
+        current.db = next
+      }
+      return { db: current.db, changed: changed && !refresh }
+    } catch {
+      if (current === session) await clear()
+    }
+  }
+  return { login, authorize, clear }
+}
+
+async function input(req) {
+  let bytes = 0, body = ""
+  req.setEncoding("utf8")
+  for await (const chunk of req) {
+    bytes += Buffer.byteLength(chunk)
+    if (bytes > 8192) throw new Error("Request too large")
+    body += chunk
+  }
+  return JSON.parse(body)
+}
+
+export async function explorer({ dir = home, account = false, request = fetch } = {}) {
+  if (!account) openLedger(dir).close()
+  const session = account ? accountSession(request) : null
+  const key = randomBytes(32).toString("hex")
+  const adrs = decisions()
+  let host, timer
+  function expire() {
+    clearTimeout(timer)
+    timer = setTimeout(() => server.close(), 30 * 60000)
+    timer.unref()
+  }
+  const server = createServer(async (req, res) => {
+    const reply = (status, data = {}) => {
+      res.writeHead(status, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(data))
+    }
+    res.setHeader("Cache-Control", "no-store")
+    res.setHeader("X-Content-Type-Options", "nosniff")
+    res.setHeader("Referrer-Policy", "no-referrer")
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin")
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; " +
+      "style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    try {
+      if (req.headers.host !== host || (req.headers.origin &&
+          req.headers.origin !== "http://" + host)) return reply(403)
+      const asset = assets.get(req.url)
+      if (req.method === "GET" && asset) {
+        const body = readFileSync(new URL("./web/" + asset[0], import.meta.url))
+        res.writeHead(200, { "Content-Type": asset[1] + "; charset=utf-8" })
+        return res.end(body)
+      }
+      if (req.method !== "POST" || req.headers.authorization !== "Bearer " + key ||
+          req.headers["content-type"] !== "application/json" ||
+          !["same-origin", "none", undefined].includes(req.headers["sec-fetch-site"])) {
+        return reply(403)
+      }
+      const data = await input(req)
+      expire()
+      if (session && req.url === "/login") return reply(await session.login(data) ? 200 : 401)
+      if (session && req.url === "/logout") {
+        await session.clear()
+        return reply(200)
+      }
+      if (!["/list", "/brief"].includes(req.url)) return reply(404)
+      const granted = await session?.authorize(data.refresh === true)
+      if (session && !granted) return reply(401, { account: true })
+      const db = session ? granted.db : openLedger(dir)
+      try {
+        db.exec("BEGIN")
+        const { snapshot } = read(db, "status")
+        if (data.digest && data.digest !== snapshot.digest) return reply(409)
+        if (req.url === "/brief") {
+          const { result } = read(db, "brief", data.id)
+          return reply(200, { ...result, decisions: adrs.get(result.id) ?? [] })
+        }
+        let check
+        if (!session) {
+          try {
+            const { checked, stale, flags } = comparison(snapshot, dir)
+            check = { checked, stale, flags: flags.length }
+          } catch { /* A reader without a monitor has only a capture time. */ }
+        }
+        return reply(200, { ...browse(db, data), snapshot, check, account,
+          changed: granted?.changed })
+      } finally {
+        if (db.isTransaction) db.exec("ROLLBACK")
+        if (!session) db.close()
+      }
+    } catch {
+      reply(400)
+    }
+  })
+  server.on("close", () => {
+    clearTimeout(timer)
+    void session?.clear()
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  host = "127.0.0.1:" + server.address().port
+  expire()
+  return { server, url: "http://" + host + "/#" + key }
+}

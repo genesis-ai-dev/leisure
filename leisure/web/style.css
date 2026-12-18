@@ -1,0 +1,202 @@
+:root {
+  --pine: #12594e;
+  --ink: #222f2d;
+  --muted: #60706e;
+  --rule: #e1e6e2;
+  --wash: #f5f7f4;
+  --mint: #e4f2eb;
+  --columns: clamp(204px, 17vw, 240px) clamp(295px, 29vw, 430px) minmax(0, 1fr);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: #fffefa;
+}
+
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { height: 100vh; height: 100dvh; margin: 0; display: flex; flex-direction: column }
+svg {
+  flex: none; width: 17px; height: 17px; fill: none;
+  stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
+}
+button, input { font: inherit; color: inherit; background: none; border: none; padding: 0 }
+button, summary { cursor: pointer }
+button { text-align: left }
+button:disabled { opacity: .5; cursor: wait }
+button:enabled:hover, summary:hover { background: var(--wash); color: var(--pine) }
+:focus-visible, .search:focus-within { outline: 2px solid #148573; outline-offset: -2px }
+a, .number { color: var(--pine) }
+a { text-decoration: none; font-weight: 550 }
+a:hover { text-decoration: underline }
+kbd, code, .number { font: 12px/1.45 ui-monospace, Menlo, monospace }
+kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; background: white }
+.number { font-weight: 600; white-space: nowrap }
+.total, time, .keys, .meta, .empty, #count { font-size: 12px; color: var(--muted) }
+.total, #count { font-variant-numeric: tabular-nums }
+.row, .search, .sync, .readonly, .brand, .list-head, dd, .lane {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+
+/* Common toolbar */
+.top, #workspace { display: grid; grid-template-columns: var(--columns) }
+.top { align-items: center; border-bottom: 1px solid var(--rule); padding-block: 13px }
+.brand {
+  color: var(--pine); padding-left: 21px; gap: 10px;
+  font: italic 600 28px/1 Georgia, serif; letter-spacing: -1.4px;
+}
+.brand svg { width: 34px; height: 34px; stroke: none }
+.search {
+  margin: 0 14px; padding: 0 10px; height: 36px;
+  background: white; border: 1px solid #d7deda; border-radius: 9px;
+  color: var(--muted); box-shadow: 0 1px 3px #14332909;
+}
+#search { min-width: 0; flex: 1; color: var(--ink); outline: none }
+#search::placeholder { color: var(--muted) }
+.sync { justify-content: end; padding: 0 22px 0 8px; color: var(--muted); font-size: 12px }
+#refresh { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px }
+.readonly { border-left: 1px solid var(--rule); padding-left: 16px; gap: 5px; white-space: nowrap }
+#status:not(:empty) {
+  background: #fbf2d9; color: #614617; padding: 8px 20px;
+  font-size: 13px; overflow-wrap: anywhere; max-height: 24vh; overflow: auto;
+}
+
+/* Workflow and ticket navigation */
+#workspace { min-height: 0; flex: 1; grid-template-rows: minmax(0, 1fr) }
+.rail, .inbox, .reader { display: flex; flex-direction: column; min-height: 0; min-width: 0 }
+.rail, .inbox { border-right: 1px solid var(--rule) }
+.rail { padding: 0 10px 14px; background: #f1f4ef }
+.team { padding: 22px 12px 14px; color: var(--muted) }
+.team { text-transform: uppercase; font-weight: 650; font-size: 11px; letter-spacing: 1.5px }
+#sidebar, .results, #detail { overflow: auto; overscroll-behavior: contain }
+#sidebar { flex: 1 }
+.lane { width: 100%; padding: 9px; font-size: 13px; border-radius: 7px; color: #3f504d }
+.lane-name, .owner, #account { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.lane .total, .keys, .ticket time, .byline a { margin-left: auto }
+.lane[aria-pressed=true] { color: var(--pine); background: #d9e9e0; font-weight: 600 }
+.lane[data-lane="All tickets"] { margin-bottom: 12px }
+.lane[data-lane="Archived"] { margin-top: 12px }
+.dot {
+  width: 13px; height: 13px; flex: none; margin: 0 2px;
+  border-radius: 50%; border: 1.6px solid #85938f;
+}
+.backlog { border-style: dashed }
+.underway, .review, .waiting, .done {
+  border-color: currentColor; background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+.underway { color: #b97d12 }
+.review { color: #7764b6 }
+.waiting { color: #3879a2 }
+.done { color: #258275; background: currentColor; box-shadow: inset 0 0 0 1.5px white }
+#account, #more, dialog button {
+  background: white; border: 1px solid #d7deda; border-radius: 8px; padding: 8px 12px;
+  text-align: center; color: var(--pine); font-size: 13px; font-weight: 550;
+}
+#account { margin-top: 10px }
+#more { display: block; margin: 18px auto }
+.inbox { background: white }
+.list-head { padding: 15px 18px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
+h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
+.keys { font-size: 11px }
+.ticket {
+  width: 100%; display: block; padding: 15px 18px;
+  border-bottom: 1px solid var(--rule); overflow-wrap: anywhere;
+}
+.ticket[aria-current=true] { background: var(--mint); box-shadow: inset 3px 0 var(--pine) }
+.subject {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  margin: 6px 0 8px; overflow: hidden; font-weight: 550; line-height: 1.35; letter-spacing: -.15px;
+}
+.meta { gap: 6px }
+.meta > :first-child { flex: none }
+.owner::before { content: "·"; margin-right: 6px }
+.empty { text-align: center; padding: 24px }
+
+/* Ticket reader */
+#back { display: none }
+#detail { flex: 1; overflow-wrap: anywhere }
+.welcome {
+  display: grid; place-content: center; text-align: center;
+  min-height: 100%; padding: 24px; color: var(--muted);
+}
+.welcome svg { color: var(--pine); width: 50px; height: 50px; stroke-width: 1; margin: auto }
+.welcome h2 { font: 26px/1.25 Georgia, serif; color: var(--pine); margin: 18px 0 0 }
+.welcome p { max-width: 30ch; margin: 8px auto }
+.paper { max-width: 880px; margin: auto; padding: clamp(22px, 3vw, 50px) clamp(22px, 3.5vw, 60px) 80px }
+.byline { font-size: 13px; flex-wrap: wrap }
+.byline a { gap: 3px }
+.byline .number { font-size: 14px }
+h2 { margin: 15px 0 22px; font-size: clamp(22px, 2vw, 30px); line-height: 1.23; letter-spacing: -.75px }
+dl { display: grid; grid-template-columns: 90px 1fr; gap: 8px 10px; font-size: 13px }
+dt { color: var(--muted) }
+dd { flex-wrap: wrap; margin: 0; gap: 5px }
+dd code { color: var(--muted) }
+.label, .archived {
+  font-size: 12px; font-weight: 500; padding: 2px 7px; border-radius: 6px;
+  background: #edf1ed; color: #435551;
+}
+.archived { color: #805717; background: #faf0d6 }
+.prose { white-space: pre-wrap; line-height: 1.65; font-size: 15px }
+.description, details { border-top: 1px solid var(--rule) }
+.description { margin-top: 24px; padding: 26px 0 32px }
+details[open] { padding-bottom: 14px }
+summary { font-weight: 600; padding: 15px 0 }
+summary::marker { color: var(--muted); font-size: 11px }
+summary .total { margin-left: 8px; font-weight: 500 }
+.relation { display: inline-flex; align-items: baseline; gap: 10px; font-size: 13px }
+details .relation { display: flex; padding: 6px 0 }
+.entry { padding: 7px 0; font-size: 13px }
+.entry .prose { padding-top: 6px; font-size: 14px }
+.entry.row, .entry .row { flex-wrap: wrap }
+.entry + .entry:has(.prose) { border-top: 1px solid var(--rule); margin-top: 12px; padding-top: 16px }
+dialog { color: inherit; border: 1px solid var(--rule); border-radius: 16px; padding: 24px; max-width: min(420px, 92vw) }
+dialog::backdrop { background: #15272455; backdrop-filter: blur(4px) }
+dialog label { display: block; font-weight: 550 }
+dialog form { overflow-wrap: anywhere }
+dialog input { display: block; width: 100%; border: 1px solid var(--rule); padding: 10px; border-radius: 8px; margin: 12px 0 }
+dialog button + button { margin-left: 8px }
+dialog button[type=submit], dialog button:not([type]) { background: var(--pine); color: white }
+dialog button[type=submit]:hover { background: #0d463d; color: white }
+
+dialog.hosted {
+  width: 410px; padding: clamp(22px, 6vw, 34px);
+  box-shadow: 0 16px 48px #0b4c3d12, 0 4px 8px #0b4c3d05;
+}
+dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) }
+.hosted .brand { padding: 0; margin-bottom: 28px }
+.hosted h2 { font-size: 21px; letter-spacing: -.5px; line-height: 1.2; margin: 0 }
+.hosted #intro { color: var(--muted); margin: 10px 0 24px }
+.hosted input { margin: 6px 0 16px; font-weight: 400 }
+.hosted #message { color: #75501b }
+.hosted #submit { width: 100%; font-size: 15px; padding-block: 11px; margin-top: 6px }
+
+@media (max-width: 1000px) {
+  .paper { padding-inline: 20px }
+  .sync { padding-right: 10px; gap: 2px }
+  .readonly { padding-left: 8px }
+  .keys { display: none }
+}
+
+@media (max-width: 800px) {
+  :root { --columns: auto minmax(0, 1fr) }
+  .top { padding: 9px 12px; gap: 8px }
+  .brand { padding: 0; font-size: 23px; gap: 7px }
+  .brand svg { width: 29px; height: 29px }
+  .search { grid-area: 2 / 1 / 3 / -1; margin: 0; height: 40px }
+  #search, dialog input { font-size: 16px }
+  .search kbd, .team, .reader { display: none }
+  .sync { padding: 0; flex-wrap: wrap; font-size: 11px; gap: 2px 5px }
+  .readonly { border: 0; padding: 0 }
+  #workspace { display: flex; flex-direction: column }
+  .rail, .inbox { border-right: 0 }
+  .rail { flex-direction: row; padding: 6px; border-bottom: 1px solid var(--rule); gap: 6px; flex: none }
+  #sidebar { display: flex; gap: 2px }
+  .lane { width: auto; flex: none; padding: 10px }
+  .lane[data-lane] { margin: 0 }
+  #account { margin: 0; max-width: 30vw }
+  .list-head { padding-block: 10px }
+  .inbox { flex: 1 }
+  body[data-detail=true] :is(.inbox, .rail) { display: none }
+  body[data-detail=true] .reader { display: flex; flex: 1 }
+  #back { display: flex; align-items: center; gap: 6px; padding: 13px 12px; color: var(--pine); border-bottom: 1px solid var(--rule) }
+  .paper { padding: 16px 18px 50px }
+  dl { grid-template-columns: 72px 1fr }
+}

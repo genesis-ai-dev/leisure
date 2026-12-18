@@ -1,0 +1,30 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "leisure-example",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "leisure-example",
+      "database_id": "00000000-0000-4000-8000-000000000003"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "leisure-example-files"
+    }
+  ],
+  "services": [
+    {
+      "binding": "IDENTITY",
+      "service": "example-identity"
+    }
+  ]
+}
