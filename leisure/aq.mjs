@@ -13,50 +13,57 @@ import {
   planExpiredRollover, removeTicketTag, rolloverCycle, rolloverExpiredCycles,
   setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
 } from "./organize.mjs"
+import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
 import {
-  addLocalComment, createLocalTicket, deleteLocalTicket, getLocalTicket,
-  localIndexRows, mergeIndexRows, searchLocalIndexRows, updateLocalTicket,
+  addLocalComment, branchSlugForTicket, createLocalTicket, deleteLocalTicket,
+  getLocalTicket, listProjects, livePickup, localIndexRows, mergeIndexRows,
+  searchLocalIndexRows, updateLocalTicket,
 } from "./tickets.mjs"
 
-const help = `Leisure · Linear ticket mirror with local organization
+const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline SQLite replica)
   aq open                  Explore the offline replica in your browser
   aq open --account        Sign in with an authorized account
-  aq route <operation>     Find the Linear tool for a live change
-  aq context <read> ...    Check mirror freshness or return a Linear fallback
+  aq route <operation>     Show the Leisure tool for a ticket mutation
+  aq context <read> ...    Check mirror freshness or return a fallback
   aq rehearse              Exercise an isolated LAB ticket and replay it
   aq lab help              Work with private drafts and rehearsal tickets
   aq sync                  Download the latest published snapshot
   aq verify                Recalculate the local fingerprint and counts
   aq status                Show the local snapshot and timestamp
-  aq shadow                Show the last Linear comparison and release
-  aq brief AQU-123         Show a ticket by ID, UUID or Linear URL
+  aq shadow                Show the last snapshot comparison and release
+  aq brief AQU-123         Show a ticket by ID, UUID or URL
   aq create <title>        Create a Leisure ticket (AQU-###)
   aq ticket <action> ...   create, update, comment, delete Leisure tickets
   aq search voice rename   Search titles, descriptions, labels and comments
-  aq list [status]         List tickets (filter by status, --cycle, --folder, --tag)
-  aq next                  Preview eligible work without claiming it
+  aq list [status]         List tickets (filter by status, --project, --assignee, --cycle, --folder, --tag)
+  aq next                  Preview eligible Todo work without claiming it
+  aq projects              List projects and ticket counts
   aq cycles                List cycles and progress
   aq cycle <action> ...    create, update, show, assign, unassign, rollover [from [to]], delete
   aq folders               List folders and ticket counts
   aq folder <action> ...   create, rename, update, show, assign, unassign, delete
-  aq tags                  List all tags (Linear labels + custom tags)
+  aq tags                  List all tags/labels
   aq tag <action> ...      add, remove, create, rename, update, delete
-  --status <status>        Ticket status (default: Todo)
+  --remote / --local       Force remote Worker API or local SQLite ledger (default: remote when token is configured)
+  --status / --state <s>   Ticket status (e.g. Triage, Backlog, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled)
   --priority <0-4|name>    Ticket priority (None, Urgent, High, Medium, Low)
-  --assignee <name>        Ticket assignee
+  --assignee <name>        Ticket assignee (or --unassign to clear)
   --project <name>         Ticket project
   --title <text>           Updated ticket title
   --author <name>          Comment author
-  --archive / --unarchive  Archive or unarchive a Leisure ticket
-  --cycle <ref|none>       Filter list/search by cycle number, name, ID or "none"
-  --folder <ref|none>      Filter list/search by folder name, ID or "none"
-  --tag <name>             Filter list/search by tag (repeatable)
+  --archive / --unarchive  Archive or unarchive a ticket
+  --cycle <ref|none>       Filter/assign by cycle number, name, ID or "none"
+  --folder <ref|none>      Filter/assign by folder name, ID or "none"
+  --tag / --label <name>   Filter/set tag (repeatable)
+  --add-tag <name>         Add tag on ticket update (repeatable)
+  --remove-tag <name>      Remove tag on ticket update (repeatable)
   --any-tag                Match tickets with any selected --tag (default: all)
+  --blocked-by <AQU-###>   Set blocking ticket IDs (repeatable)
   --start / --end          Cycle start/end dates (YYYY-MM-DD)
   --description <text>     Optional ticket, cycle or folder description
   --color <name>           Folder or tag color (pine, teal, amber, indigo, coral, plum, sage, slate)
   --files                  Also sync or verify private uploads
-  --json                   Include full records and snapshot information
+  --json                   Include full JSON records
   --limit N                Show up to N results (default 20)`
 
 function show(result) {
@@ -65,7 +72,19 @@ function show(result) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, ""))
 }
 
-async function filteredTickets(db, { query = "", status = "", cycle, folder, tags = [], anyTag = false, limit = 20 }) {
+function shouldUseRemote(values) {
+  if (values.local || process.env.LEISURE_LOCAL === "1") return false
+  if (values.remote || process.env.LEISURE_REMOTE === "1" || process.env.LEISURE_API_URL) return true
+  return hasRemoteCredentials(home)
+}
+
+function collectedTags(values) {
+  return [...(values.tag ?? []), ...(values.label ?? [])]
+}
+
+async function filteredTickets(db, {
+  query = "", status = "", project = "", assignee = "", cycle, folder, tags = [], anyTag = false, limit = 20,
+}) {
   const org = await loadOrgState(db)
   const linearItems = query.trim() ? matches(db, query) : indexRows(db)
   const localItems = query.trim() ? await searchLocalIndexRows(db, query) : await localIndexRows(db)
@@ -76,27 +95,287 @@ async function filteredTickets(db, { query = "", status = "", cycle, folder, tag
   const filtered = filterAndPage(items, org, {
     lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
   })
-  // Collect up to limit matching items (filterAndPage pages by 50)
   const picked = []
-  for (let offset = 0; offset < filtered.total && picked.length < limit; offset += 50) {
+  for (let offset = 0; offset < filtered.total && (project || assignee || picked.length < limit); offset += 50) {
     const page = offset === 0 ? filtered : filterAndPage(items, org, {
       lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset,
     })
     picked.push(...page.items)
   }
   const results = []
-  for (const item of picked.slice(0, limit)) {
+  for (const item of picked) {
     const record = item.source === "leisure"
       ? await getLocalTicket(db, item.uuid)
       : ticket(db, String(item.number))
-    if (record) results.push(enrichTicket(record, org))
+    if (!record) continue
+    if (project && String(record.project ?? "").trim().toLowerCase() !== project.trim().toLowerCase()) continue
+    if (assignee) {
+      if (assignee.trim().toLowerCase() === "none") {
+        if (record.assignee) continue
+      } else if (String(record.assignee ?? "").trim().toLowerCase() !== assignee.trim().toLowerCase()) {
+        continue
+      }
+    }
+    results.push({ ...enrichTicket(record, org), gitBranchName: branchSlugForTicket(record) })
+    if (results.length >= limit) break
   }
   return results
+}
+
+async function runRemoteCli(cmd, args, values, limit) {
+  const client = createRemoteClient({ dir: home })
+  const statusVal = values.status ?? values.state
+  const tags = collectedTags(values)
+
+  if (cmd === "create" || cmd === "ticket") {
+    const action = cmd === "create" ? "create" : (args[0] || "")
+    const rest = cmd === "create" ? args : args.slice(1)
+    if (action === "create") {
+      const title = values.title || rest.join(" ").trim()
+      const created = await client.createIssue({
+        title,
+        description: values.description ?? "",
+        ...(statusVal !== undefined ? { status: statusVal } : {}),
+        ...(values.priority !== undefined ? { priority: values.priority } : {}),
+        ...(values.unassign ? { assignee: null } : values.assignee !== undefined ? { assignee: values.assignee } : {}),
+        ...(values.project !== undefined ? { project: values.project } : {}),
+        ...(values.cycle !== undefined ? { cycle: values.cycle } : {}),
+        ...(values.folder !== undefined ? { folder: values.folder } : {}),
+        ...(tags.length ? { tags } : {}),
+        ...(values["blocked-by"]?.length ? { blockedBy: values["blocked-by"] } : {}),
+      })
+      return show(values.json ? JSON.stringify({ result: created }) : `Created ${created.id}  ${created.title}`)
+    }
+    if (action === "update") {
+      const id = rest[0]
+      if (!id) throw new Error("Specify a ticket ID")
+      const archived = values.archive ? true : values.unarchive ? false : undefined
+      const updated = await client.updateIssue(id, {
+        ...(values.title !== undefined ? { title: values.title } : {}),
+        ...(values.description !== undefined ? { description: values.description } : {}),
+        ...(statusVal !== undefined ? { status: statusVal } : {}),
+        ...(values.priority !== undefined ? { priority: values.priority } : {}),
+        ...(values.unassign ? { assignee: null } : values.assignee !== undefined ? { assignee: values.assignee } : {}),
+        ...(values.project !== undefined ? { project: values.project } : {}),
+        ...(archived !== undefined ? { archived } : {}),
+        ...(values.cycle !== undefined ? { cycle: values.cycle } : {}),
+        ...(values.folder !== undefined ? { folder: values.folder } : {}),
+        ...(tags.length ? { tags } : {}),
+        ...(values["add-tag"]?.length ? { addTags: values["add-tag"] } : {}),
+        ...(values["remove-tag"]?.length ? { removeTags: values["remove-tag"] } : {}),
+        ...(values["blocked-by"]?.length ? { blockedBy: values["blocked-by"] } : {}),
+      })
+      return show(values.json ? JSON.stringify({ result: updated }) : `Updated ${updated.id}  ${updated.title}`)
+    }
+    if (action === "comment") {
+      const [id, ...bodyParts] = rest
+      if (!id) throw new Error("Specify a ticket ID and comment text")
+      const res = await client.addComment(id, bodyParts.join(" "), values.author)
+      return show(values.json ? JSON.stringify({ result: res }) : `Commented on ${res.id}`)
+    }
+    if (action === "delete") {
+      const id = rest[0]
+      if (!id) throw new Error("Specify a ticket ID")
+      const res = await client.deleteIssue(id)
+      return show(values.json ? JSON.stringify({ result: res }) : `Deleted ${res.id}`)
+    }
+    throw new Error("Unknown ticket action. Use create, update, comment or delete.")
+  }
+
+  if (cmd === "brief") {
+    const ref = args.join(" ").trim()
+    if (!ref) throw new Error("Specify a ticket ID")
+    const result = await client.getIssue(ref)
+    return show(values.json ? JSON.stringify({ result }) : formatBrief(result))
+  }
+
+  if (cmd === "list" || cmd === "search") {
+    const query = cmd === "search" ? args.join(" ").trim() : ""
+    const status = cmd === "list" ? (args.join(" ").trim() || statusVal || "") : (statusVal || "")
+    const res = await client.listIssues({
+      query,
+      status,
+      project: values.project,
+      assignee: values.assignee,
+      cycle: values.cycle,
+      folder: values.folder,
+      tags,
+      anyTag: !!values["any-tag"],
+      limit,
+    })
+    return show(values.json
+      ? JSON.stringify({ total: res.total, result: res.issues })
+      : (formatList(res.issues) || "No matches"))
+  }
+
+  if (cmd === "next") {
+    const result = await client.nextQueue()
+    if (values.json) return show(JSON.stringify({ result }))
+    return show([
+      `Live queue · ${result.eligible} eligible · ${result.held.length} held`,
+      result.next ? `Next candidate: ${result.next}` : "No eligible work",
+      ...result.held.map(i => `${i.id}  ${i.reason}`),
+    ].join("\n"))
+  }
+
+  if (cmd === "projects") {
+    const { projects } = await client.listProjects()
+    if (values.json) return show(JSON.stringify({ result: projects }))
+    return show(projects.map(p => `${p.name}  (${p.active} active / ${p.total} total)`).join("\n") || "No projects")
+  }
+
+  if (["cycle", "cycles", "folder", "folders", "tag", "tags"].includes(cmd)) {
+    const action = cmd === "cycles" || cmd === "folders" || cmd === "tags" ? "list" : (args[0] || "list")
+    const rest = cmd === "cycles" || cmd === "folders" || cmd === "tags" ? args : args.slice(1)
+    const kind = cmd.endsWith("s") ? cmd.slice(0, -1) : cmd
+    const print = (result, formatted) => show(values.json ? JSON.stringify({ result }) : formatted)
+
+    if (kind === "cycle") {
+      if (action === "list") {
+        const { cycles } = await client.listCycles()
+        return print(cycles, formatCycles(cycles))
+      }
+      if (action === "show") {
+        const { cycles } = await client.listCycles()
+        const target = findCycle(cycles, rest.join(" "))
+        const { issues } = await client.listIssues({ cycle: target.id, limit })
+        return print({ cycle: target, tickets: issues },
+          `${formatCycles([target])}\n\n${formatList(issues) || "No tickets in this cycle"}`)
+      }
+      if (action === "create") {
+        const created = await client.cycleAction({
+          action: "create", name: rest.join(" ") || undefined,
+          description: values.description, startsAt: values.start, endsAt: values.end,
+        })
+        return print(created, `Created ${formatCycles([created])}`)
+      }
+      if (action === "update") {
+        const { cycles } = await client.listCycles()
+        const target = findCycle(cycles, rest[0])
+        const updated = await client.cycleAction({
+          action: "update", id: target.id, name: rest.slice(1).join(" ") || undefined,
+          description: values.description, startsAt: values.start, endsAt: values.end,
+        })
+        return print(updated, `Updated ${formatCycles([updated])}`)
+      }
+      if (action === "assign") {
+        const { cycles } = await client.listCycles()
+        const target = findCycle(cycles, rest.slice(1).join(" "))
+        const res = await client.updateIssue(rest[0], { cycleId: target.id })
+        return print(res, `Assigned ${rest[0]} to #${target.number} ${target.name}`)
+      }
+      if (action === "unassign") {
+        const res = await client.updateIssue(rest[0], { cycleId: null })
+        return print(res, `Removed ${rest[0]} from its cycle`)
+      }
+      if (action === "rollover") {
+        if (rest.length === 0) {
+          const res = await client.cycleAction({ action: "rollover-expired" })
+          const lines = (res.rollovers ?? []).map(r =>
+            `Rolled over ${r.moved} incomplete ticket(s) from #${r.fromNumber} ${r.fromName} to #${r.toNumber} ${r.toName}`)
+          return print(res, lines.join("\n") || "No expired cycles needed rollover")
+        }
+        const { cycles } = await client.listCycles()
+        const from = findCycle(cycles, rest[0])
+        const to = rest[1] ? findCycle(cycles, rest[1]) : nextCycleFor(cycles, from)
+        if (!to) throw new Error("No next cycle available to roll into")
+        const res = await client.cycleAction({ action: "rollover", fromId: from.id, toId: to.id })
+        return print(res, `Rolled over ${res.moved} incomplete ticket(s) from #${from.number} to #${to.number}`)
+      }
+      if (action === "delete") {
+        const { cycles } = await client.listCycles()
+        const target = findCycle(cycles, rest.join(" "))
+        const res = await client.cycleAction({ action: "delete", id: target.id })
+        return print(res, `Deleted cycle #${target.number} ${target.name}`)
+      }
+      throw new Error("Unknown cycle action. Use list, create, update, show, assign, unassign, rollover or delete.")
+    }
+
+    if (kind === "folder") {
+      if (action === "list") {
+        const { folders } = await client.listFolders()
+        return print(folders, formatFolders(folders))
+      }
+      if (action === "show") {
+        const { folders } = await client.listFolders()
+        const target = findFolder(folders, rest.join(" "))
+        const { issues } = await client.listIssues({ folder: target.id, limit })
+        return print({ folder: target, tickets: issues },
+          `Folder: ${target.name}\n\n${formatList(issues) || "No tickets in this folder"}`)
+      }
+      if (action === "create") {
+        const created = await client.folderAction({
+          action: "create", name: rest.join(" "), description: values.description, color: values.color,
+        })
+        return print(created, `Created folder ${created.name}`)
+      }
+      if (action === "rename" || action === "update") {
+        const { folders } = await client.listFolders()
+        const target = findFolder(folders, rest[0])
+        const updated = await client.folderAction({
+          action: "update", id: target.id, name: rest.slice(1).join(" ") || undefined,
+          description: values.description, color: values.color,
+        })
+        return print(updated, `Updated folder ${updated.name}`)
+      }
+      if (action === "assign") {
+        const { folders } = await client.listFolders()
+        const target = findFolder(folders, rest.slice(1).join(" "))
+        const res = await client.updateIssue(rest[0], { folderId: target.id })
+        return print(res, `Moved ${rest[0]} into folder ${target.name}`)
+      }
+      if (action === "unassign") {
+        const res = await client.updateIssue(rest[0], { folderId: null })
+        return print(res, `Removed ${rest[0]} from its folder`)
+      }
+      if (action === "delete") {
+        const { folders } = await client.listFolders()
+        const target = findFolder(folders, rest.join(" "))
+        const res = await client.folderAction({ action: "delete", id: target.id })
+        return print(res, `Deleted folder ${target.name}`)
+      }
+      throw new Error("Unknown folder action. Use list, create, rename, update, show, assign, unassign or delete.")
+    }
+
+    if (kind === "tag") {
+      if (action === "list") {
+        const { tags: list } = await client.listTags()
+        return print(list, formatTags(list))
+      }
+      if (action === "create") {
+        const created = await client.tagAction({ action: "create", name: rest.join(" "), color: values.color })
+        return print(created, `Created tag #${created.name}`)
+      }
+      if (action === "rename" || action === "update") {
+        const updated = await client.tagAction({
+          action: "update", name: rest[0], newName: rest.slice(1).join(" ") || undefined, color: values.color,
+        })
+        return print(updated, `Updated tag #${updated.name}`)
+      }
+      if (action === "add") {
+        const tag = rest.slice(1).join(" ")
+        const res = await client.updateIssue(rest[0], { addTags: [tag] })
+        return print(res, `Tagged ${rest[0]} with #${tag}`)
+      }
+      if (action === "remove") {
+        const tag = rest.slice(1).join(" ")
+        const res = await client.updateIssue(rest[0], { removeTags: [tag] })
+        return print(res, `Removed #${tag} from ${rest[0]}`)
+      }
+      if (action === "delete") {
+        const res = await client.tagAction({ action: "delete", name: rest.join(" ") })
+        return print(res, `Deleted tag #${res.name}`)
+      }
+      throw new Error("Unknown tag action. Use list, create, rename, add, remove or delete.")
+    }
+  }
 }
 
 async function runTicketCli(cmd, args, values) {
   const action = cmd === "create" ? "create" : (args[0] || "")
   const rest = cmd === "create" ? args : args.slice(1)
+  const statusVal = values.status ?? values.state
+  const tags = collectedTags(values)
   if (!["create", "update", "comment", "delete"].includes(action)) {
     throw new Error("Unknown ticket action. Use create, update, comment or delete.")
   }
@@ -118,15 +397,16 @@ async function runTicketCli(cmd, args, values) {
       const created = await createLocalTicket(db, {
         title,
         description: values.description ?? "",
-        status: values.status,
+        status: statusVal,
         priority: values.priority,
-        assignee: values.assignee,
+        assignee: values.unassign ? null : values.assignee,
         project: values.project,
         cycleId: resolveCycleId(values.cycle),
         folderId: resolveFolderId(values.folder),
-        tags: values.tag ?? [],
+        tags,
+        ...(values["blocked-by"]?.length ? { blockedBy: values["blocked-by"] } : {}),
       })
-      const enriched = enrichTicket(created, await loadOrgState(db))
+      const enriched = { ...enrichTicket(created, await loadOrgState(db)), gitBranchName: branchSlugForTicket(created) }
       return show(values.json ? JSON.stringify({ result: enriched }) : `Created ${enriched.id}  ${enriched.title}`)
     }
     if (action === "update") {
@@ -137,15 +417,19 @@ async function runTicketCli(cmd, args, values) {
         id,
         ...(values.title !== undefined ? { title: values.title } : {}),
         ...(values.description !== undefined ? { description: values.description } : {}),
-        ...(values.status !== undefined ? { status: values.status } : {}),
+        ...(statusVal !== undefined ? { status: statusVal } : {}),
         ...(values.priority !== undefined ? { priority: values.priority } : {}),
-        ...(values.assignee !== undefined ? { assignee: values.assignee } : {}),
+        ...(values.unassign ? { assignee: null } : values.assignee !== undefined ? { assignee: values.assignee } : {}),
         ...(values.project !== undefined ? { project: values.project } : {}),
         ...(archived !== undefined ? { archived } : {}),
         ...(values.cycle !== undefined ? { cycleId: resolveCycleId(values.cycle) } : {}),
         ...(values.folder !== undefined ? { folderId: resolveFolderId(values.folder) } : {}),
+        ...(tags.length ? { tags } : {}),
+        ...(values["add-tag"]?.length ? { addTags: values["add-tag"] } : {}),
+        ...(values["remove-tag"]?.length ? { removeTags: values["remove-tag"] } : {}),
+        ...(values["blocked-by"]?.length ? { blockedBy: values["blocked-by"] } : {}),
       })
-      const enriched = enrichTicket(updated, await loadOrgState(db))
+      const enriched = { ...enrichTicket(updated, await loadOrgState(db)), gitBranchName: branchSlugForTicket(updated) }
       return show(values.json ? JSON.stringify({ result: enriched }) : `Updated ${enriched.id}  ${enriched.title}`)
     }
     if (action === "comment") {
@@ -206,13 +490,13 @@ async function runOrgCli(cmd, args, values, limit) {
     if (kind === "cycle") {
       if (action === "list") {
         const org = await loadOrgState(db)
-        const { cycles } = filterAndPage(indexRows(db), org, {})
+        const { cycles } = filterAndPage(mergeIndexRows(indexRows(db), await localIndexRows(db)), org, {})
         return print(cycles, formatCycles(cycles))
       }
       if (action === "show") {
         const org = await loadOrgState(db)
         const target = findCycle(org.cycles, rest.join(" "))
-        const { cycles } = filterAndPage(indexRows(db), org, {})
+        const { cycles } = filterAndPage(mergeIndexRows(indexRows(db), await localIndexRows(db)), org, {})
         const summary = cycles.find(c => c.id === target.id)
         const issues = await filteredTickets(db, { cycle: target.id, limit })
         return print({ cycle: summary, tickets: issues },
@@ -275,7 +559,7 @@ async function runOrgCli(cmd, args, values, limit) {
     if (kind === "folder") {
       if (action === "list") {
         const org = await loadOrgState(db)
-        const { folders } = filterAndPage(indexRows(db), org, {})
+        const { folders } = filterAndPage(mergeIndexRows(indexRows(db), await localIndexRows(db)), org, {})
         return print(folders, formatFolders(folders))
       }
       if (action === "show") {
@@ -326,7 +610,7 @@ async function runOrgCli(cmd, args, values, limit) {
     if (kind === "tag") {
       if (action === "list") {
         const org = await loadOrgState(db)
-        const { tags } = filterAndPage(indexRows(db), org, {})
+        const { tags } = filterAndPage(mergeIndexRows(indexRows(db), await localIndexRows(db)), org, {})
         return print(tags, formatTags(tags))
       }
       if (action === "create") {
@@ -367,13 +651,21 @@ async function main() {
       json: { type: "boolean" }, limit: { type: "string", default: "20" },
       files: { type: "boolean" },
       account: { type: "boolean" },
+      remote: { type: "boolean" },
+      local: { type: "boolean" },
       cycle: { type: "string" },
       folder: { type: "string" },
       tag: { type: "string", multiple: true },
+      label: { type: "string", multiple: true },
+      "add-tag": { type: "string", multiple: true },
+      "remove-tag": { type: "string", multiple: true },
       "any-tag": { type: "boolean" },
+      "blocked-by": { type: "string", multiple: true },
       status: { type: "string" },
+      state: { type: "string" },
       priority: { type: "string" },
       assignee: { type: "string" },
+      unassign: { type: "boolean" },
       project: { type: "string" },
       title: { type: "string" },
       author: { type: "string" },
@@ -418,11 +710,30 @@ async function main() {
   if (cmd === "context") {
     return show(JSON.stringify(context(args[0], args.slice(1).join(" "), limit)))
   }
+
+  const remoteCapable = [
+    "create", "ticket", "brief", "list", "search", "next", "projects",
+    "cycle", "cycles", "folder", "folders", "tag", "tags",
+  ]
+  if (remoteCapable.includes(cmd) && shouldUseRemote(values)) {
+    return await runRemoteCli(cmd, args, values, limit)
+  }
+
   if (["cycle", "cycles", "folder", "folders", "tag", "tags"].includes(cmd)) {
     return await runOrgCli(cmd, args, values, limit)
   }
   if (cmd === "create" || cmd === "ticket") {
     return await runTicketCli(cmd, args, values)
+  }
+  if (cmd === "projects") {
+    const db = openLedger(home, false)
+    try {
+      const projects = await listProjects(db)
+      if (values.json) return show(JSON.stringify({ result: projects }))
+      return show(projects.map(p => `${p.name}  (${p.active} active / ${p.total} total)`).join("\n") || "No projects")
+    } finally {
+      db.close()
+    }
   }
   if (!["sync","verify","status","shadow","brief","search","list","next"].includes(cmd)) {
     throw new Error("Unknown command. See aq help.")
@@ -451,7 +762,9 @@ async function main() {
       await autoRollover(db, false)
     }
     db.exec("BEGIN")
-    const hasOrgFilters = !!(values.cycle || values.folder || values.tag?.length)
+    const tags = collectedTags(values)
+    const statusVal = values.status ?? values.state
+    const hasOrgFilters = !!(values.cycle || values.folder || tags.length || values.project || values.assignee)
     let info, result
     if (cmd === "list" || cmd === "search") {
       info = meta(db)
@@ -459,15 +772,17 @@ async function main() {
       if (cmd === "search" && !args.join(" ").trim()) {
         throw new Error("Supply search terms")
       }
-      if (cmd === "list" && !hasOrgFilters && !args.join(" ").trim()) {
+      if (cmd === "list" && !hasOrgFilters && !args.join(" ").trim() && !statusVal) {
         throw new Error("Supply search terms or a status")
       }
       result = await filteredTickets(db, {
         query: cmd === "search" ? args.join(" ") : "",
-        status: cmd === "list" ? args.join(" ").trim() : "",
+        status: cmd === "list" ? (args.join(" ").trim() || statusVal || "") : (statusVal || ""),
+        project: values.project ?? "",
+        assignee: values.assignee ?? "",
         cycle: values.cycle,
         folder: values.folder,
-        tags: values.tag ?? [],
+        tags,
         anyTag: !!values["any-tag"],
         limit,
       })
@@ -475,14 +790,18 @@ async function main() {
       info = meta(db)
       if (!info) throw new Error("Run aq sync first")
       const query = args.join(" ")
-      let record
-      try {
-        record = ticket(db, query)
-      } catch {
-        record = await getLocalTicket(db, query)
+      let record = await getLocalTicket(db, query)
+      if (!record) {
+        try {
+          record = ticket(db, query)
+        } catch { /* missing */ }
       }
       if (!record) throw new Error("No such ticket in the offline ledger")
-      result = enrichTicket(record, await loadOrgState(db))
+      result = { ...enrichTicket(record, await loadOrgState(db)), gitBranchName: branchSlugForTicket(record) }
+    } else if (cmd === "next") {
+      info = meta(db)
+      if (!info) throw new Error("Run aq sync first")
+      result = await livePickup(db, await loadOrgState(db))
     } else {
       ({ snapshot: info, result } = read(db, cmd, args.join(" "), limit))
     }
@@ -519,7 +838,7 @@ async function main() {
         formatted = `SHA-256  ${info.digest}`
     }
     if (values.json) return show(JSON.stringify({ snapshot: info, result }))
-    show(`Linear snapshot · ${info.captured} · ${info.total} tickets\n\n${formatted}`)
+    show(`Leisure ledger · ${info.captured} · ${info.total} snapshot tickets\n\n${formatted}`)
   } finally {
     db.close()
   }

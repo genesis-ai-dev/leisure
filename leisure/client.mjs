@@ -2,15 +2,14 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { board, home, meta, openLedger, pickup, search, ticket } from "./local.mjs"
 
-// The lab has no entry in this routing table. The caller's existing Linear
-// connector retains its own credentials and preflight rules.
+// Live ticket mutations route directly to Leisure (CLI / MCP / Worker API).
 export function route(operation) {
   const tools = {
     create: "save_issue", claim: "save_issue",
     transition: "save_issue", comment: "save_comment",
   }
   if (!Object.hasOwn(tools, operation)) throw new Error("Unknown operation")
-  return { provider: "linear", tool: tools[operation] }
+  return { provider: "leisure", tool: tools[operation] }
 }
 
 export function comparison(info, dir = home, now = Date.now()) {

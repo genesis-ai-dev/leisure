@@ -37,7 +37,7 @@ describe("Cycles, Folders and Unified Tags", () => {
       const t2 = sample(2, { status: "Done" })
       const t3 = sample(3, { status: "Dispatched" })
       const t4 = sample(4, { status: "Canceled" })
-      const first = snapshot([t1, t2, t3, t4])
+      const first = snapshot([t1, t2, t3, t4], "2026-12-18T00:00:00Z")
       install(db, first)
 
       await expect(createCycle(db, { startsAt: "2026-02-31", endsAt: "2026-03-10" }))

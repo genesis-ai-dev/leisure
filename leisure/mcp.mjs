@@ -1,0 +1,428 @@
+#!/usr/bin/env node
+// Pure Node.js stdio MCP server for Leisure tickets (no external dependencies).
+// Talks to the shared Leisure Worker API by default (LEISURE_API_URL + LEISURE_TOKEN or device.token),
+// or to a local SQLite ledger when LEISURE_LOCAL=1.
+import { createInterface } from "node:readline"
+import { pathToFileURL } from "node:url"
+import { home, openLedger } from "./local.mjs"
+import {
+  enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
+  loadOrgState, rolloverExpiredCycles,
+} from "./organize.mjs"
+import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
+import {
+  addLocalComment, branchSlugForTicket, createLocalTicket, deleteLocalTicket,
+  fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
+  STATUSES, updateLocalTicket,
+} from "./tickets.mjs"
+
+const SERVER_INFO = { name: "leisure", version: "1.0.0" }
+const PROTOCOL_VERSION = "2024-11-05"
+
+export const TOOLS = [
+  {
+    name: "get_issue",
+    description: "Fetch a single Leisure ticket by ID (e.g. AQU-123) or UUID, including description, status, tags, cycle, folder, comments, relations, status history, and suggested gitBranchName.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Ticket ID (AQU-###), number, or UUID" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "list_issues",
+    description: "List or search Leisure tickets with optional filters (query, status/state, project, assignee, labels/tags, cycle, folder, includeArchived, limit, offset).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search terms or exact AQU-### ID" },
+        status: { type: "string", description: "Filter by status (Triage, Backlog, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate, Archived)" },
+        state: { type: "string", description: "Alias for status" },
+        project: { type: "string", description: "Filter by project name (exact, case-insensitive)" },
+        assignee: { type: "string", description: "Filter by assignee name, or 'none' for unassigned" },
+        labels: { type: "array", items: { type: "string" }, description: "Filter by tags/labels" },
+        tags: { type: "array", items: { type: "string" }, description: "Alias for labels" },
+        tagMode: { type: "string", enum: ["all", "any"], description: "Match all tags (default) or any tag" },
+        cycle: { type: "string", description: "Filter by cycle number, name, ID, or 'none'" },
+        folder: { type: "string", description: "Filter by folder name, ID, or 'none'" },
+        includeArchived: { type: "boolean", description: "Include archived tickets (default false)" },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Max results (default 50)" },
+        offset: { type: "integer", minimum: 0, description: "Pagination offset (default 0)" },
+      },
+    },
+  },
+  {
+    name: "save_issue",
+    description: "Create a new Leisure ticket (when id is omitted) or update an existing ticket (when id is provided). Supports setting status/state, priority, assignee (null to clear), project, labels/tags, cycle, folder, relations, and archive state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Existing ticket ID (AQU-###) or UUID to update; omit to create a new ticket" },
+        title: { type: "string", description: "Ticket title (required when creating)" },
+        description: { type: "string", description: "Markdown description" },
+        status: { type: "string", description: "Workflow status (e.g. Triage, Backlog, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate)" },
+        state: { type: "string", description: "Alias for status" },
+        priority: {
+          oneOf: [{ type: "integer", minimum: 0, maximum: 4 }, { type: "string" }],
+          description: "Priority 0-4 or None, Urgent, High, Medium, Low",
+        },
+        assignee: { type: ["string", "null"], description: "Assignee name, or null to unassign" },
+        project: { type: ["string", "null"], description: "Project name (e.g. Prototype Debugging, Editor V1), or null to clear" },
+        labels: { type: "array", items: { type: "string" }, description: "Tags/labels (on create: initial tags; on update: replaces tags)" },
+        tags: { type: "array", items: { type: "string" }, description: "Alias for labels" },
+        addLabels: { type: "array", items: { type: "string" }, description: "Tags/labels to add without replacing existing tags (update only)" },
+        removeLabels: { type: "array", items: { type: "string" }, description: "Tags/labels to remove (update only)" },
+        cycle: { type: ["string", "null"], description: "Cycle number, name, ID, or null/'none' to clear" },
+        folder: { type: ["string", "null"], description: "Folder name, ID, or null/'none' to clear" },
+        archived: { type: "boolean", description: "Archive or unarchive the ticket" },
+        blockedBy: { type: "array", items: { type: "string" }, description: "Blocking ticket IDs (AQU-###)" },
+        blocks: { type: "array", items: { type: "string" }, description: "Blocked ticket IDs (AQU-###)" },
+        relatedTo: { type: "array", items: { type: "string" }, description: "Related ticket IDs (AQU-###)" },
+      },
+    },
+  },
+  {
+    name: "save_comment",
+    description: "Post a Markdown comment on a Leisure ticket.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        issueId: { type: "string", description: "Ticket ID (AQU-###) or UUID" },
+        id: { type: "string", description: "Alias for issueId" },
+        body: { type: "string", description: "Comment text in Markdown" },
+        author: { type: "string", description: "Optional author label" },
+      },
+      required: ["body"],
+    },
+  },
+  {
+    name: "list_comments",
+    description: "List comments on a Leisure ticket.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        issueId: { type: "string", description: "Ticket ID (AQU-###) or UUID" },
+        id: { type: "string", description: "Alias for issueId" },
+      },
+    },
+  },
+  {
+    name: "delete_issue",
+    description: "Delete a native Leisure ticket (archived snapshot tickets cannot be deleted; archive or cancel them instead).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Ticket ID (AQU-###) or UUID" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "get_next_issue",
+    description: "Preview the live Todo pickup queue (excluding HITL and blocked tickets), sorted by priority and ticket number.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_issue_statuses",
+    description: "List all valid workflow statuses in Leisure.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_issue_labels",
+    description: "List all unified labels/tags in Leisure with counts and colors.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_projects",
+    description: "List all projects currently referenced by Leisure tickets, with counts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_cycles",
+    description: "List all cycles with dates, status, and ticket progress.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "save_cycle",
+    description: "Create, update, delete, or roll over cycles in Leisure.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update", "delete", "rollover", "rollover-expired"] },
+        id: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        startsAt: { type: "string", description: "YYYY-MM-DD" },
+        endsAt: { type: "string", description: "YYYY-MM-DD" },
+        fromId: { type: "string" },
+        toId: { type: "string" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "list_folders",
+    description: "List all folders with ticket counts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "save_folder",
+    description: "Create, update, or delete a folder in Leisure.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update", "delete"] },
+        id: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        color: { type: "string" },
+      },
+      required: ["action"],
+    },
+  },
+]
+
+export function createLocalBackend(dir = home) {
+  async function withDb(write, fn) {
+    const db = openLedger(dir, write)
+    try {
+      return await fn(db)
+    } finally {
+      db.close()
+    }
+  }
+  const decorate = (record, org) => ({
+    ...enrichTicket(record, org),
+    gitBranchName: branchSlugForTicket(record),
+  })
+  const resolveRefs = (data, org) => {
+    const out = { ...data }
+    if (out.cycle !== undefined && out.cycleId === undefined) {
+      out.cycleId = !out.cycle || out.cycle === "none" ? null : findCycle(org.cycles, String(out.cycle)).id
+    }
+    if (out.folder !== undefined && out.folderId === undefined) {
+      out.folderId = !out.folder || out.folder === "none" ? null : findFolder(org.folders, String(out.folder)).id
+    }
+    return out
+  }
+  return {
+    getIssue: ref => withDb(false, async db => {
+      const record = await getAnyTicket(db, ref)
+      if (!record) throw new Error("Ticket not found")
+      return decorate(record, await loadOrgState(db))
+    }),
+    listIssues: (params = {}) => withDb(false, async db => {
+      const org = await loadOrgState(db)
+      const status = params.status ?? params.state ?? ""
+      const cycleId = params.cycle ? (params.cycle === "none" ? "none" : findCycle(org.cycles, params.cycle).id) : ""
+      const folderId = params.folder ? (params.folder === "none" ? "none" : findFolder(org.folders, params.folder).id) : ""
+      const lane = status || "All tickets"
+      const tags = params.tags ?? params.labels ?? []
+      const tagMode = params.tagMode === "any" ? "any" : "all"
+      let index = await listUnifiedIndex(db, params.query ?? "")
+      if (!params.includeArchived && lane !== "Archived") {
+        index = index.filter(row => !row.archived)
+      }
+      const firstPage = filterAndPage(index, org, { lane, cycleId, folderId, tags, tagMode, offset: 0 })
+      const allMatched = []
+      for (let off = 0; off < firstPage.total; off += 50) {
+        const page = off === 0 ? firstPage : filterAndPage(index, org, { lane, cycleId, folderId, tags, tagMode, offset: off })
+        allMatched.push(...page.items)
+      }
+      const limit = Number.isInteger(params.limit) ? params.limit : 50
+      const offset = Number.isInteger(params.offset) ? params.offset : 0
+      let records
+      let total
+      if (params.project || params.assignee) {
+        const loaded = await fetchTicketsByIndex(db, allMatched)
+        const filtered = loaded.filter(t => {
+          if (params.project && String(t.project ?? "").trim().toLowerCase() !== params.project.trim().toLowerCase()) return false
+          if (params.assignee) {
+            if (params.assignee.trim().toLowerCase() === "none") return !t.assignee
+            if (String(t.assignee ?? "").trim().toLowerCase() !== params.assignee.trim().toLowerCase()) return false
+          }
+          return true
+        })
+        total = filtered.length
+        records = filtered.slice(offset, offset + limit)
+      } else {
+        total = allMatched.length
+        records = await fetchTicketsByIndex(db, allMatched.slice(offset, offset + limit))
+      }
+      return { total, offset, limit, issues: records.map(r => decorate(r, org)) }
+    }),
+    createIssue: input => withDb(true, async db => {
+      const org = await loadOrgState(db)
+      const created = await createLocalTicket(db, resolveRefs(input, org))
+      return decorate(created, await loadOrgState(db))
+    }),
+    updateIssue: (ref, input) => withDb(true, async db => {
+      const org = await loadOrgState(db)
+      const updated = await updateLocalTicket(db, { ...resolveRefs(input, org), id: ref })
+      return decorate(updated, await loadOrgState(db))
+    }),
+    deleteIssue: ref => withDb(true, db => deleteLocalTicket(db, ref)),
+    listComments: ref => withDb(false, async db => {
+      const record = await getAnyTicket(db, ref)
+      if (!record) throw new Error("Ticket not found")
+      return { id: record.id, comments: record.comments ?? [] }
+    }),
+    addComment: (ref, body, author) => withDb(true, async db => {
+      const res = await addLocalComment(db, { id: ref, body, author })
+      return { ...res, ticket: decorate(res.ticket, await loadOrgState(db)) }
+    }),
+    nextQueue: () => withDb(false, async db => livePickup(db, await loadOrgState(db))),
+    listStatuses: async () => ({ statuses: STATUSES }),
+    listProjects: () => withDb(false, async db => ({ projects: await listProjects(db) })),
+    listTags: () => withDb(false, async db => {
+      const org = await loadOrgState(db)
+      return { tags: filterAndPage(await listUnifiedIndex(db), org, {}).tags }
+    }),
+    listCycles: () => withDb(false, async db => {
+      const org = await loadOrgState(db)
+      return { cycles: filterAndPage(await listUnifiedIndex(db), org, {}).cycles }
+    }),
+    cycleAction: data => withDb(true, async db => {
+      await rolloverExpiredCycles(db)
+      return await handleOrgAction(db, "/cycles", data)
+    }),
+    listFolders: () => withDb(false, async db => {
+      const org = await loadOrgState(db)
+      return { folders: filterAndPage(await listUnifiedIndex(db), org, {}).folders }
+    }),
+    folderAction: data => withDb(true, db => handleOrgAction(db, "/folders", data)),
+  }
+}
+
+export function createMcpHandler(backend) {
+  async function runTool(name, args = {}) {
+    switch (name) {
+      case "get_issue":
+        return await backend.getIssue(args.id)
+      case "list_issues":
+        return await backend.listIssues(args)
+      case "save_issue":
+        if (args.id) {
+          const { id, ...rest } = args
+          return await backend.updateIssue(id, rest)
+        }
+        return await backend.createIssue(args)
+      case "save_comment": {
+        const ref = args.issueId || args.id
+        if (!ref) throw new Error("issueId is required")
+        return await backend.addComment(ref, args.body, args.author)
+      }
+      case "list_comments": {
+        const ref = args.issueId || args.id
+        if (!ref) throw new Error("issueId is required")
+        return await backend.listComments(ref)
+      }
+      case "delete_issue":
+        return await backend.deleteIssue(args.id)
+      case "get_next_issue":
+        return await backend.nextQueue()
+      case "list_issue_statuses":
+        return await backend.listStatuses()
+      case "list_issue_labels":
+        return await backend.listTags()
+      case "list_projects":
+        return await backend.listProjects()
+      case "list_cycles":
+        return await backend.listCycles()
+      case "save_cycle":
+        return await backend.cycleAction(args)
+      case "list_folders":
+        return await backend.listFolders()
+      case "save_folder":
+        return await backend.folderAction(args)
+      default:
+        throw new Error(`Unknown tool: ${name}`)
+    }
+  }
+
+  return async function handleMessage(msg) {
+    if (!msg || typeof msg !== "object") return null
+    const { id, method, params } = msg
+    // Notifications have no id and require no response.
+    if (id === undefined || id === null) return null
+    try {
+      if (method === "initialize") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params?.protocolVersion || PROTOCOL_VERSION,
+            capabilities: { tools: {} },
+            serverInfo: SERVER_INFO,
+          },
+        }
+      }
+      if (method === "ping") {
+        return { jsonrpc: "2.0", id, result: {} }
+      }
+      if (method === "tools/list") {
+        return { jsonrpc: "2.0", id, result: { tools: TOOLS } }
+      }
+      if (method === "tools/call") {
+        try {
+          const data = await runTool(params?.name, params?.arguments ?? {})
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+            },
+          }
+        } catch (err) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: err?.message || String(err) }],
+            },
+          }
+        }
+      }
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      }
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32603, message: err?.message || "Internal error" },
+      }
+    }
+  }
+}
+
+function startStdio() {
+  const useLocal = process.env.LEISURE_LOCAL === "1" || (!process.env.LEISURE_API_URL && !hasRemoteCredentials(home))
+  const backend = useLocal ? createLocalBackend(home) : createRemoteClient({ dir: home })
+  const handle = createMcpHandler(backend)
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  rl.on("line", async line => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    let msg
+    try {
+      msg = JSON.parse(trimmed)
+    } catch {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" },
+      }) + "\n")
+      return
+    }
+    const response = await handle(msg)
+    if (response) process.stdout.write(JSON.stringify(response) + "\n")
+  })
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  startStdio()
+}

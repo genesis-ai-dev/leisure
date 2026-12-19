@@ -1,11 +1,13 @@
 # Leisure
 
-Leisure mirrors Linear tickets so you can search and read them offline.
-A browser explorer and command-line interface share the same snapshot.
-Agents can check how recently the mirror matched Linear before using it.
+Leisure is a self-hosted ticket tracker (`AQU-###`) with a web dashboard,
+shared Cloudflare D1 HTTP API, MCP server, and offline SQLite CLI.
 
-**Linear handles all live ticket changes.** You can practice claims,
-conflicts and retries in a separate local sandbox with synthetic data.
+**Leisure handles all live ticket creation, edits, comments, and workflow
+transitions** via the hosted dashboard (`https://dash.aquilla.app`), the
+authenticated Worker API, the MCP server (`leisure/mcp.mjs`), and the `aq` CLI.
+You can also practice claims, conflicts and retries in a separate local sandbox
+with synthetic data.
 
 ## Try the sandbox
 

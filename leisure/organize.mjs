@@ -204,7 +204,11 @@ export async function planExpiredRollover(db, now = Date.now()) {
     `SELECT tc.uuid, tc.cycle_id, lt.status, lt.archived
      FROM ticket_cycles tc
      JOIN local_tickets lt ON lt.uuid = tc.uuid`)
-  const assigned = [...linearAssigned, ...localAssigned]
+  const localUuids = new Set(localAssigned.map(r => r.uuid))
+  const assigned = [
+    ...localAssigned,
+    ...linearAssigned.filter(r => !localUuids.has(r.uuid)),
+  ]
   const moves = []
   const summary = new Map()
   for (const row of assigned) {
