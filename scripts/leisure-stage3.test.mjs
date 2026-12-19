@@ -184,7 +184,7 @@ describe("Browser and agent reads", () => {
       expect(context("brief", "4", 1, dir).result).toEqual(data.rows[0])
       expect(context("brief", "9", 1, dir).provider).toBe("linear")
       for (const action of ["create", "claim", "transition", "comment"]) {
-        expect(route(action)).toEqual({ provider: "linear",
+        expect(route(action)).toEqual({ provider: "leisure",
           tool: action === "comment" ? "save_comment" : "save_issue" })
       }
       expect(() => route("__proto__")).toThrow()

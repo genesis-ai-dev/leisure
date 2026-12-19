@@ -262,17 +262,17 @@ export async function explorer({ dir = home, account = false, request = fetch } 
         const { snapshot } = read(db, "status")
         if (data.digest && data.digest !== snapshot.digest) return reply(409)
         if (req.url === "/brief") {
-          let record
-          try {
-            record = read(db, "brief", data.id).result
-          } catch {
-            record = await getLocalTicket(db, data.id)
+          let record = await getLocalTicket(db, data.id)
+          if (!record) {
+            try {
+              record = read(db, "brief", data.id).result
+            } catch { /* missing */ }
           }
           if (!record) return reply(400, { error: "No such ticket" })
           const org = await loadOrgState(db)
           return reply(200, {
             ...enrichTicket(record, org),
-            decisions: record.source === "leisure" ? [] : (adrs.get(record.id) ?? []),
+            decisions: adrs.get(record.id) ?? [],
           })
         }
         let check

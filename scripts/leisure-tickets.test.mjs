@@ -35,7 +35,7 @@ describe("Native Leisure tickets (AQU-###)", () => {
     const dir = temp()
     const db = openLedger(dir, true)
     try {
-      const first = snapshot([sample(10), sample(25)])
+      const first = snapshot([sample(10), sample(25)], "2026-12-18T00:00:00Z")
       install(db, first)
 
       const expired = await createCycle(db, {
@@ -65,11 +65,14 @@ describe("Native Leisure tickets (AQU-###)", () => {
       expect(t2.id).toBe("AQU-27")
       expect(t2.status).toBe("Todo")
 
-      // Mirrored Linear tickets stay read-only
-      await expect(updateLocalTicket(db, { id: "AQU-10", title: "Hacked" }))
-        .rejects.toThrow(/read-only/i)
+      // Editing a mirrored snapshot ticket promotes it into local_tickets without duplicating it;
+      // deleting a historical snapshot ticket is still disallowed.
+      const promoted = await updateLocalTicket(db, { id: "AQU-10", status: "Dispatched" })
+      expect(promoted.id).toBe("AQU-10")
+      expect(promoted.status).toBe("Dispatched")
+      expect(promoted.source).toBe("leisure")
       await expect(deleteLocalTicket(db, "AQU-10"))
-        .rejects.toThrow(/read-only/i)
+        .rejects.toThrow(/cannot be deleted/i)
 
       // Update status, verify stateHistory transition
       const moved = await updateLocalTicket(db, { id: "AQU-26", status: "Dispatched" })
@@ -165,8 +168,10 @@ describe("Native Leisure tickets (AQU-###)", () => {
       expect(detail.comments).toHaveLength(1)
       expect(detail.tags.map(t => t.name)).toEqual(["hosted", "urgent"])
 
-      // Cannot edit mirrored Linear ticket
-      const denied = await call("/ticket", { action: "update", id: "AQU-42", title: "Nope" })
+      // Updating a mirrored snapshot ticket promotes it cleanly; deleting it stays forbidden
+      const promoted = await (await call("/ticket", { action: "update", id: "AQU-42", status: "Dispatched" })).json()
+      expect(promoted).toMatchObject({ id: "AQU-42", status: "Dispatched", source: "leisure" })
+      const denied = await call("/ticket", { action: "delete", id: "AQU-42" })
       expect(denied.status).toBe(403)
 
       // Update and delete Leisure ticket

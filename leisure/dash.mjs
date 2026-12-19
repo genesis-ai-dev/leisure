@@ -109,13 +109,13 @@ async function brief(db, { id, digest }, links) {
   ).bind(Number(id.slice(4))).first()
   if (!row) return reply(503)
   if (row.digest !== digest) return reply(409)
-  const record = row.payload ? JSON.parse(row.payload) : await getLocalTicket(db, id)
+  const record = (await getLocalTicket(db, id)) ?? (row.payload ? JSON.parse(row.payload) : null)
   if (!record) return reply(400)
   await rolloverExpiredCycles(db)
   const org = await loadOrgState(db)
   return reply(200, {
     ...enrichTicket(record, org),
-    decisions: record.source === "leisure" ? [] : (links[id] ?? []),
+    decisions: links[id] ?? [],
   })
 }
 

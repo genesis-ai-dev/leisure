@@ -4,7 +4,8 @@
   "version": "0.0.1",
   "type": "module",
   "bin": {
-    "aq": "leisure/aq.mjs"
+    "aq": "leisure/aq.mjs",
+    "leisure-mcp": "leisure/mcp.mjs"
   },
   "engines": {
     "node": ">=24"

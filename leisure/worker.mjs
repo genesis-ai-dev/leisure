@@ -1,6 +1,15 @@
 import { auth } from "./deployment.mjs"
+import {
+  enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
+  loadOrgState, rolloverExpiredCycles,
+} from "./organize.mjs"
+import {
+  addLocalComment, branchSlugForTicket, createLocalTicket, deleteLocalTicket,
+  fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
+  STATUSES, updateLocalTicket,
+} from "./tickets.mjs"
 
-// Only reads. Publishing a snapshot requires direct operator access to D1.
+const MAX_BODY = 131072
 const headers = {
   "Cache-Control": "private, no-store",
   "X-Content-Type-Options": "nosniff",
@@ -8,9 +17,9 @@ const headers = {
 }
 const reply = (body, status = 200) => Response.json(body, { status, headers })
 
-async function reader(request, env) {
+async function authenticate(request, env) {
   const authorization = request.headers.get("Authorization") ?? ""
-  if (!authorization.startsWith("Bearer ")) return false
+  if (!authorization.startsWith("Bearer ")) return null
   const token = authorization.slice(7)
   let kind, subject
   if (/^leisure_[a-f0-9]{64}$/.test(token)) {
@@ -23,24 +32,235 @@ async function reader(request, env) {
     const me = await env.IDENTITY.fetch(auth + "me", {
       headers: { Authorization: authorization }, redirect: "error",
     })
-    if (!me.ok) return false
+    if (!me.ok) return null
     kind = "account"
     const { id } = await me.json()
-    if (!id || !["string", "number"].includes(typeof id)) return false
+    if (!id || !["string", "number"].includes(typeof id)) return null
     subject = String(id)
-  } else return false
-  return !!await env.DB.prepare(
-    "SELECT 1 FROM readers WHERE kind=? AND subject=?"
+  } else return null
+  const row = await env.DB.prepare(
+    "SELECT owner FROM readers WHERE kind=? AND subject=?"
   ).bind(kind, subject).first()
+  return row ? { kind, subject, owner: row.owner || "Leisure user" } : null
+}
+
+async function readJsonBody(request) {
+  const parts = []
+  let size = 0
+  for await (const part of request.body ?? []) {
+    size += part.byteLength
+    if (size > MAX_BODY) return { error: "Request body too large", status: 413 }
+    parts.push(part)
+  }
+  try {
+    const data = await new Response(new Blob(parts)).json()
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { error: "Expected JSON object body", status: 400 }
+    }
+    return { data }
+  } catch {
+    return { error: "Invalid JSON body", status: 400 }
+  }
+}
+
+function decorate(record, org) {
+  return {
+    ...enrichTicket(record, org),
+    gitBranchName: branchSlugForTicket(record),
+  }
+}
+
+function resolveRefs(data, org) {
+  const out = { ...data }
+  if (out.cycle !== undefined && out.cycleId === undefined) {
+    out.cycleId = !out.cycle || out.cycle === "none" ? null : findCycle(org.cycles, String(out.cycle)).id
+  }
+  if (out.folder !== undefined && out.folderId === undefined) {
+    out.folderId = !out.folder || out.folder === "none" ? null : findFolder(org.folders, String(out.folder)).id
+  }
+  return out
+}
+
+async function handleListIssues(db, searchParams) {
+  await rolloverExpiredCycles(db)
+  const org = await loadOrgState(db)
+  const query = searchParams.get("query") ?? ""
+  const status = searchParams.get("status") ?? searchParams.get("state") ?? ""
+  const project = (searchParams.get("project") ?? "").trim()
+  const assignee = (searchParams.get("assignee") ?? "").trim()
+  const cycleParam = (searchParams.get("cycle") ?? "").trim()
+  const folderParam = (searchParams.get("folder") ?? "").trim()
+  const tagParams = [
+    ...searchParams.getAll("tag"),
+    ...(searchParams.get("tags") ? searchParams.get("tags").split(",") : []),
+  ].map(s => s.trim()).filter(Boolean)
+  const tagMode = searchParams.get("tagMode") === "any" ? "any" : "all"
+  const includeArchived = ["1", "true"].includes((searchParams.get("includeArchived") ?? "").toLowerCase())
+  const limitRaw = Number(searchParams.get("limit") ?? 50)
+  const offsetRaw = Number(searchParams.get("offset") ?? 0)
+  if (!Number.isSafeInteger(limitRaw) || limitRaw < 1 || limitRaw > 200) {
+    return reply({ error: "limit must be an integer between 1 and 200" }, 400)
+  }
+  if (!Number.isSafeInteger(offsetRaw) || offsetRaw < 0) {
+    return reply({ error: "offset must be a non-negative integer" }, 400)
+  }
+
+  const cycleId = cycleParam
+    ? (cycleParam === "none" ? "none" : findCycle(org.cycles, cycleParam).id)
+    : ""
+  const folderId = folderParam
+    ? (folderParam === "none" ? "none" : findFolder(org.folders, folderParam).id)
+    : ""
+  const lane = status || "All tickets"
+  let index = await listUnifiedIndex(db, query)
+  if (!includeArchived && lane !== "Archived") {
+    index = index.filter(row => !row.archived)
+  }
+
+  const firstPage = filterAndPage(index, org, {
+    lane, cycleId, folderId, tags: tagParams, tagMode, offset: 0,
+  })
+  const allMatched = []
+  for (let off = 0; off < firstPage.total; off += 50) {
+    const page = off === 0
+      ? firstPage
+      : filterAndPage(index, org, { lane, cycleId, folderId, tags: tagParams, tagMode, offset: off })
+    allMatched.push(...page.items)
+  }
+
+  let records
+  let total
+  if (project || assignee) {
+    const loaded = await fetchTicketsByIndex(db, allMatched)
+    const filtered = loaded.filter(t => {
+      if (project && String(t.project ?? "").trim().toLowerCase() !== project.toLowerCase()) return false
+      if (assignee) {
+        if (assignee.toLowerCase() === "none") return !t.assignee
+        if (String(t.assignee ?? "").trim().toLowerCase() !== assignee.toLowerCase()) return false
+      }
+      return true
+    })
+    total = filtered.length
+    records = filtered.slice(offsetRaw, offsetRaw + limitRaw)
+  } else {
+    total = allMatched.length
+    records = await fetchTicketsByIndex(db, allMatched.slice(offsetRaw, offsetRaw + limitRaw))
+  }
+
+  return reply({
+    total,
+    offset: offsetRaw,
+    limit: limitRaw,
+    issues: records.map(r => decorate(r, org)),
+  })
 }
 
 export default {
   async fetch(request, env) {
     try {
-      if (!await reader(request, env)) return reply({ error: "Denied" }, 401)
-      if (request.method !== "GET") return reply({ error: "Read only" }, 405)
+      const actor = await authenticate(request, env)
+      if (!actor) return reply({ error: "Denied" }, 401)
       const { pathname, searchParams } = new URL(request.url)
       const db = env.DB
+
+      // Live Leisure ticket & organization API (/v1/issues, /v1/queue, /v1/cycles, /v1/folders, /v1/tags, /v1/projects, /v1/statuses)
+      if (pathname === "/v1/issues") {
+        if (request.method === "GET") return await handleListIssues(db, searchParams)
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request)
+          if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+          const org = await loadOrgState(db)
+          const created = await createLocalTicket(db, resolveRefs(parsed.data, org))
+          return reply(decorate(created, await loadOrgState(db)), 201)
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      const commentMatch = /^\/v1\/issues\/([^/]+)\/comments$/.exec(pathname)
+      if (commentMatch) {
+        const ref = decodeURIComponent(commentMatch[1])
+        if (request.method === "GET") {
+          const record = await getAnyTicket(db, ref)
+          if (!record) return reply({ error: "Ticket not found" }, 404)
+          return reply({ id: record.id, comments: record.comments ?? [] })
+        }
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request)
+          if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+          const res = await addLocalComment(db, {
+            id: ref,
+            body: parsed.data.body,
+            author: parsed.data.author || actor.owner,
+          })
+          return reply({
+            id: res.id,
+            uuid: res.uuid,
+            comment: res.comment,
+            ticket: decorate(res.ticket, await loadOrgState(db)),
+          }, 201)
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      const issueMatch = /^\/v1\/issues\/([^/]+)$/.exec(pathname)
+      if (issueMatch) {
+        const ref = decodeURIComponent(issueMatch[1])
+        if (request.method === "GET") {
+          const record = await getAnyTicket(db, ref)
+          if (!record) return reply({ error: "Ticket not found" }, 404)
+          return reply(decorate(record, await loadOrgState(db)))
+        }
+        if (request.method === "PATCH") {
+          const parsed = await readJsonBody(request)
+          if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+          const org = await loadOrgState(db)
+          const updated = await updateLocalTicket(db, {
+            ...resolveRefs(parsed.data, org),
+            id: ref,
+          })
+          return reply(decorate(updated, await loadOrgState(db)))
+        }
+        if (request.method === "DELETE") {
+          return reply(await deleteLocalTicket(db, ref))
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      if (pathname === "/v1/queue/next") {
+        if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
+        await rolloverExpiredCycles(db)
+        const org = await loadOrgState(db)
+        return reply(await livePickup(db, org))
+      }
+
+      if (pathname === "/v1/statuses") {
+        if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
+        return reply({ statuses: STATUSES })
+      }
+
+      if (pathname === "/v1/projects") {
+        if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
+        return reply({ projects: await listProjects(db) })
+      }
+
+      if (["/v1/cycles", "/v1/folders", "/v1/tags"].includes(pathname)) {
+        const key = pathname.slice(4) // cycles | folders | tags
+        if (request.method === "GET") {
+          await rolloverExpiredCycles(db)
+          const org = await loadOrgState(db)
+          const summary = filterAndPage(await listUnifiedIndex(db), org, {})
+          return reply({ [key]: summary[key] })
+        }
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request)
+          if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+          return reply(await handleOrgAction(db, "/" + key, parsed.data))
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      // Snapshot sync & file mirror endpoints (read-only)
+      if (request.method !== "GET") return reply({ error: "Read only" }, 405)
       const meta = await db.prepare(
         "SELECT digest,captured,total FROM current_snapshot WHERE singleton=1"
       ).first()
@@ -66,10 +286,8 @@ export default {
 
       const match = /^\/v1\/tickets\/AQU-([1-9]\d{0,9})$/.exec(pathname)
       if (match) {
-        const row = await db.prepare(
-          "SELECT payload FROM tickets WHERE snapshot=? AND number=?"
-        ).bind(meta.digest, Number(match[1])).first()
-        return row ? reply(JSON.parse(row.payload)) : reply({ error: "Missing" }, 404)
+        const record = await getAnyTicket(db, `AQU-${match[1]}`)
+        return record ? reply(record) : reply({ error: "Missing" }, 404)
       }
       if (pathname !== "/v1/tickets") return reply({ error: "Missing" }, 404)
       if (searchParams.get("snapshot") !== meta.digest) {
@@ -81,7 +299,8 @@ export default {
         "SELECT payload FROM tickets WHERE snapshot=? AND number>? ORDER BY number LIMIT 50"
       ).bind(meta.digest, Number(after)).all()
       return reply({ ...meta, issues: page.results.map(r => JSON.parse(r.payload)) })
-    } catch {
+    } catch (err) {
+      if (err?.status) return reply({ error: err.message }, err.status)
       return reply({ error: "Ledger unavailable" }, 503)
     }
   },

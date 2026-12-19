@@ -154,36 +154,128 @@ function cleanTagsInput(raw) {
   return cleaned
 }
 
+function cleanRelationList(raw, label) {
+  if (raw == null) return undefined
+  if (!Array.isArray(raw)) throw ticketError(`${label} must be an array of ticket IDs`)
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    const rawId = typeof item === "string" ? item : item && typeof item === "object" ? item.id : null
+    if (typeof rawId !== "string" || !rawId.trim()) continue
+    const m = /^(?:AQU-)?([1-9]\d{0,9})$/i.exec(rawId.trim())
+    if (!m) throw ticketError(`Invalid ticket ID in ${label}: ${rawId}`)
+    const id = `AQU-${Number(m[1])}`
+    if (!seen.has(id)) {
+      seen.add(id)
+      const title = item && typeof item === "object" && typeof item.title === "string"
+        ? cleanLine(item.title, MAX_TITLE, "Relation title", false) : null
+      out.push(title ? { id, title } : { id })
+    }
+  }
+  return out
+}
+
+function mergeRelations(existing, input) {
+  const base = {
+    blockedBy: Array.isArray(existing?.blockedBy) ? [...existing.blockedBy] : [],
+    blocks: Array.isArray(existing?.blocks) ? [...existing.blocks] : [],
+    relatedTo: Array.isArray(existing?.relatedTo) ? [...existing.relatedTo] : [],
+  }
+  const rel = input?.relations && typeof input.relations === "object" ? input.relations : {}
+  const blockedBy = cleanRelationList(input?.blockedBy ?? rel.blockedBy, "blockedBy")
+  const blocks = cleanRelationList(input?.blocks ?? rel.blocks, "blocks")
+  const relatedTo = cleanRelationList(input?.relatedTo ?? rel.relatedTo, "relatedTo")
+  if (blockedBy !== undefined) base.blockedBy = blockedBy
+  if (blocks !== undefined) base.blocks = blocks
+  if (relatedTo !== undefined) base.relatedTo = relatedTo
+  return base
+}
+
+function parseTicketRef(ref) {
+  if (typeof ref !== "string" || !ref.trim()) return { number: null, uuid: null }
+  const raw = ref.trim()
+  const link = /^https:\/\/linear\.app\/[^/]+\/issue\/(AQU-\d+)(?:[/?#]|$)/i.exec(raw)
+  const target = link ? link[1] : raw
+  const number = /^(?:AQU-)?([1-9]\d{0,9})$/i.exec(target)?.[1]
+  return number ? { number: Number(number), uuid: null } : { number: null, uuid: target.toLowerCase() }
+}
+
+export function branchSlugForTicket(ticket) {
+  const id = String(ticket?.id ?? "").toLowerCase()
+  const slug = String(ticket?.title ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/, "")
+  return slug ? `${id}-${slug}` : id
+}
+
 async function nextTicketNumber(io) {
   const linearRow = await safeFirst(io, "SELECT COALESCE(MAX(number), 0) AS n FROM tickets")
   const localRow = await safeFirst(io, "SELECT COALESCE(MAX(number), 0) AS n FROM local_tickets")
   return Math.max(Number(linearRow?.n ?? 0), Number(localRow?.n ?? 0)) + 1
 }
 
+async function attachTags(io, uuid, tags, iso) {
+  for (const tag of tags) {
+    const existing = await safeFirst(io, "SELECT name FROM tags WHERE name=? COLLATE NOCASE", tag)
+    const canonical = existing?.name ?? tag
+    if (!existing) {
+      await io.run("INSERT OR IGNORE INTO tags (name, color, created_at) VALUES (?,?,?)",
+        canonical, "slate", iso)
+    }
+    await io.run(
+      "INSERT OR IGNORE INTO ticket_tags (uuid, tag, assigned_at) VALUES (?,?,?)",
+      uuid, canonical, iso,
+    )
+  }
+}
+
 export async function getLocalTicket(db, ref) {
-  if (typeof ref !== "string" || !ref.trim()) return null
+  const { number, uuid } = parseTicketRef(ref)
+  if (number == null && !uuid) return null
   const io = adapter(db)
-  const raw = ref.trim()
-  const number = /^(?:AQU-)?([1-9]\d{0,9})$/i.exec(raw)?.[1]
-  const row = number
-    ? await safeFirst(io, "SELECT payload FROM local_tickets WHERE number=?", Number(number))
-    : await safeFirst(io, "SELECT payload FROM local_tickets WHERE uuid=?", raw.toLowerCase())
+  const row = number != null
+    ? await safeFirst(io, "SELECT payload FROM local_tickets WHERE number=?", number)
+    : await safeFirst(io, "SELECT payload FROM local_tickets WHERE uuid=?", uuid)
   if (!row) return null
   const parsed = JSON.parse(row.payload)
   return { ...parsed, source: "leisure" }
+}
+
+export async function getAnyTicket(db, ref) {
+  const local = await getLocalTicket(db, ref)
+  if (local) return local
+  const { number, uuid } = parseTicketRef(ref)
+  if (number == null && !uuid) return null
+  const io = adapter(db)
+  const row = number != null
+    ? await safeFirst(io,
+      "SELECT payload FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND number=?",
+      number)
+    : await safeFirst(io,
+      "SELECT payload FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND uuid=?",
+      uuid)
+  if (!row) return null
+  return JSON.parse(row.payload)
 }
 
 export async function createLocalTicket(db, input, now = Date.now()) {
   const io = adapter(db)
   const title = cleanLine(input?.title, MAX_TITLE, "Title", true)
   const description = cleanMarkdown(input?.description, MAX_DESCRIPTION, "Description", false)
-  const status = cleanStatus(input?.status, "Todo")
+  const status = cleanStatus(input?.status ?? input?.state, "Todo")
   const priority = cleanPriority(input?.priority, 0)
   const assignee = cleanLine(input?.assignee, MAX_FIELD, "Assignee", false)
   const project = cleanLine(input?.project, MAX_FIELD, "Project", false)
   const cycleId = cleanLine(input?.cycleId, 64, "Cycle ID", false)
   const folderId = cleanLine(input?.folderId, 64, "Folder ID", false)
-  const tags = cleanTagsInput(input?.tags)
+  const tags = cleanTagsInput([
+    ...cleanTagsInput(input?.tags),
+    ...cleanTagsInput(input?.labels),
+  ])
+  const relations = mergeRelations(null, input)
 
   if (cycleId) {
     const cycle = await io.first("SELECT id FROM cycles WHERE id=?", cycleId)
@@ -214,7 +306,7 @@ export async function createLocalTicket(db, input, now = Date.now()) {
       comments: [],
       documents: [],
       attachments: [],
-      relations: { blockedBy: [], blocks: [], relatedTo: [] },
+      relations,
       stateHistory: [{ state: status, startedAt: iso }],
       createdAt: iso,
       updatedAt: iso,
@@ -245,61 +337,88 @@ export async function createLocalTicket(db, input, now = Date.now()) {
       uuid, folderId, iso,
     )
   }
-  for (const tag of tags) {
-    const existing = await io.first("SELECT name FROM tags WHERE name=? COLLATE NOCASE", tag)
-    const canonical = existing?.name ?? tag
-    if (!existing) {
-      await io.run("INSERT OR IGNORE INTO tags (name, color, created_at) VALUES (?,?,?)",
-        canonical, "slate", iso)
-    }
-    await io.run(
-      "INSERT OR IGNORE INTO ticket_tags (uuid, tag, assigned_at) VALUES (?,?,?)",
-      uuid, canonical, iso,
-    )
+  if (tags.length) {
+    await attachTags(io, uuid, tags, iso)
   }
 
   return ticket
 }
 
-async function requireLocalTicket(io, ref) {
-  if (typeof ref !== "string" || !ref.trim()) throw ticketError("Ticket ID is required")
-  const raw = ref.trim()
-  const number = /^(?:AQU-)?([1-9]\d{0,9})$/i.exec(raw)?.[1]
-  const row = number
-    ? await safeFirst(io, "SELECT uuid, number, payload FROM local_tickets WHERE number=?", Number(number))
-    : await safeFirst(io, "SELECT uuid, number, payload FROM local_tickets WHERE uuid=?", raw.toLowerCase())
+async function ensureWritableTicket(io, ref, now = Date.now()) {
+  const { number, uuid } = parseTicketRef(ref)
+  if (number == null && !uuid) throw ticketError("Ticket ID is required")
+  const row = number != null
+    ? await safeFirst(io, "SELECT uuid, number, payload FROM local_tickets WHERE number=?", number)
+    : await safeFirst(io, "SELECT uuid, number, payload FROM local_tickets WHERE uuid=?", uuid)
   if (row) return { ...row, ticket: { ...JSON.parse(row.payload), source: "leisure" } }
 
-  // Differentiate read-only mirrored Linear tickets from missing tickets.
-  const linear = number
+  // Promote mirrored snapshot ticket into local_tickets on first write so all tickets are live in Leisure.
+  const mirrored = number != null
     ? await safeFirst(io,
-      "SELECT uuid FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND number=?",
-      Number(number))
+      "SELECT uuid, number, status, archived, payload FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND number=?",
+      number)
     : await safeFirst(io,
-      "SELECT uuid FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND uuid=?",
-      raw.toLowerCase())
-  if (linear) throw ticketError("Mirrored Linear tickets are read-only. Edit them in Linear.", 403)
-  throw ticketError("Ticket not found", 404)
+      "SELECT uuid, number, status, archived, payload FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND uuid=?",
+      uuid)
+  if (!mirrored) throw ticketError("Ticket not found", 404)
+
+  const parsed = JSON.parse(mirrored.payload)
+  const iso = new Date(now).toISOString()
+  const existingLabels = cleanTagsInput(parsed.labels)
+  const promoted = {
+    ...parsed,
+    id: parsed.id || `AQU-${mirrored.number}`,
+    uuid: mirrored.uuid,
+    source: "leisure",
+    labels: [],
+    comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+    documents: Array.isArray(parsed.documents) ? parsed.documents : [],
+    attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+    relations: mergeRelations(parsed.relations, null),
+    stateHistory: Array.isArray(parsed.stateHistory) && parsed.stateHistory.length
+      ? parsed.stateHistory
+      : [{ state: mirrored.status, startedAt: parsed.createdAt || iso }],
+    createdAt: parsed.createdAt || iso,
+    updatedAt: parsed.updatedAt || iso,
+    archivedAt: parsed.archivedAt ?? null,
+  }
+  await io.run(
+    `INSERT OR REPLACE INTO local_tickets (uuid, number, status, archived, payload, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?)`,
+    mirrored.uuid,
+    mirrored.number,
+    mirrored.status,
+    mirrored.archived ? 1 : 0,
+    JSON.stringify(promoted),
+    promoted.createdAt,
+    promoted.updatedAt,
+  )
+  if (existingLabels.length) {
+    await attachTags(io, mirrored.uuid, existingLabels, iso)
+  }
+  return { uuid: mirrored.uuid, number: mirrored.number, ticket: promoted }
 }
 
 export async function updateLocalTicket(db, input, now = Date.now()) {
   const io = adapter(db)
   const ref = input?.uuid || input?.id
-  const { uuid, ticket } = await requireLocalTicket(io, ref)
+  const { uuid, ticket } = await ensureWritableTicket(io, ref, now)
   const iso = new Date(now).toISOString()
 
   const nextTitle = input?.title !== undefined
     ? cleanLine(input.title, MAX_TITLE, "Title", true) : ticket.title
   const nextDesc = input?.description !== undefined
     ? cleanMarkdown(input.description, MAX_DESCRIPTION, "Description", false) : ticket.description
-  const nextStatus = input?.status !== undefined
-    ? cleanStatus(input.status, ticket.status) : ticket.status
+  const statusInput = input?.status !== undefined ? input.status : input?.state
+  const nextStatus = statusInput !== undefined
+    ? cleanStatus(statusInput, ticket.status) : ticket.status
   const nextPriority = input?.priority !== undefined
     ? cleanPriority(input.priority, ticket.priority?.value ?? 0) : ticket.priority
   const nextAssignee = input?.assignee !== undefined
     ? cleanLine(input.assignee, MAX_FIELD, "Assignee", false) : ticket.assignee
   const nextProject = input?.project !== undefined
     ? cleanLine(input.project, MAX_FIELD, "Project", false) : ticket.project
+  const nextRelations = mergeRelations(ticket.relations, input)
 
   let nextArchivedAt = ticket.archivedAt ?? null
   if (input?.archived !== undefined) {
@@ -339,6 +458,7 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
     priority: nextPriority,
     assignee: nextAssignee,
     project: nextProject,
+    relations: nextRelations,
     archivedAt: nextArchivedAt,
     stateHistory: history,
     updatedAt: iso,
@@ -370,13 +490,32 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
     }
   }
 
+  const replaceTagsInput = input?.tags !== undefined ? input.tags : input?.labels
+  if (replaceTagsInput !== undefined) {
+    const nextTags = cleanTagsInput(replaceTagsInput)
+    await io.run("DELETE FROM ticket_tags WHERE uuid=?", uuid)
+    if (nextTags.length) await attachTags(io, uuid, nextTags, iso)
+  }
+  const addTagsInput = input?.addTags !== undefined ? input.addTags : input?.addLabels
+  if (addTagsInput !== undefined) {
+    const toAdd = cleanTagsInput(addTagsInput)
+    if (toAdd.length) await attachTags(io, uuid, toAdd, iso)
+  }
+  const removeTagsInput = input?.removeTags !== undefined ? input.removeTags : input?.removeLabels
+  if (removeTagsInput !== undefined) {
+    const toRemove = cleanTagsInput(removeTagsInput)
+    for (const tag of toRemove) {
+      await io.run("DELETE FROM ticket_tags WHERE uuid=? AND tag=? COLLATE NOCASE", uuid, tag)
+    }
+  }
+
   return updated
 }
 
 export async function addLocalComment(db, input, now = Date.now()) {
   const io = adapter(db)
   const ref = input?.uuid || input?.id
-  const { uuid, ticket } = await requireLocalTicket(io, ref)
+  const { uuid, ticket } = await ensureWritableTicket(io, ref, now)
   const body = cleanMarkdown(input?.body, MAX_COMMENT, "Comment", true)
   const author = cleanLine(input?.author, MAX_FIELD, "Author", false) || "Leisure user"
   const iso = new Date(now).toISOString()
@@ -391,25 +530,41 @@ export async function addLocalComment(db, input, now = Date.now()) {
 }
 
 export async function deleteLocalTicket(db, ref) {
+  const { number, uuid: parsedUuid } = parseTicketRef(ref)
+  if (number == null && !parsedUuid) throw ticketError("Ticket ID is required")
   const io = adapter(db)
-  const { uuid, ticket } = await requireLocalTicket(io, ref)
-  await io.run("DELETE FROM ticket_cycles WHERE uuid=?", uuid)
-  await io.run("DELETE FROM ticket_folders WHERE uuid=?", uuid)
-  await io.run("DELETE FROM ticket_tags WHERE uuid=?", uuid)
-  await io.run("DELETE FROM local_tickets WHERE uuid=?", uuid)
-  return { id: ticket.id, uuid, deleted: true }
+  const row = number != null
+    ? await safeFirst(io, "SELECT uuid, number, payload FROM local_tickets WHERE number=?", number)
+    : await safeFirst(io, "SELECT uuid, number, payload FROM local_tickets WHERE uuid=?", parsedUuid)
+  const mirrored = number != null
+    ? await safeFirst(io,
+      "SELECT uuid FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND number=?",
+      number)
+    : await safeFirst(io,
+      "SELECT uuid FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND uuid=?",
+      parsedUuid)
+  if (mirrored) {
+    throw ticketError("Archived snapshot tickets cannot be deleted. Archive or set status to Canceled instead.", 403)
+  }
+  if (!row) throw ticketError("Ticket not found", 404)
+  const ticket = JSON.parse(row.payload)
+  await io.run("DELETE FROM ticket_cycles WHERE uuid=?", row.uuid)
+  await io.run("DELETE FROM ticket_folders WHERE uuid=?", row.uuid)
+  await io.run("DELETE FROM ticket_tags WHERE uuid=?", row.uuid)
+  await io.run("DELETE FROM local_tickets WHERE uuid=?", row.uuid)
+  return { id: ticket.id, uuid: row.uuid, deleted: true }
 }
 
 export async function localIndexRows(db) {
   const io = adapter(db)
   const rows = await safeAll(io,
-    "SELECT number, uuid, status, archived FROM local_tickets ORDER BY number DESC")
+    "SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels FROM local_tickets ORDER BY number DESC")
   return rows.map(r => ({
     number: r.number,
     uuid: r.uuid,
     status: r.status,
     archived: r.archived,
-    labels: "[]",
+    labels: r.labels ?? "[]",
     source: "leisure",
   }))
 }
@@ -422,13 +577,14 @@ export async function searchLocalIndexRows(db, query) {
   const exactNum = /^AQU-([1-9]\d{0,9})$/i.exec(trimmed)?.[1]
   if (exactNum) {
     const rows = await safeAll(io,
-      "SELECT number, uuid, status, archived FROM local_tickets WHERE number=?", Number(exactNum))
+      "SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels FROM local_tickets WHERE number=?",
+      Number(exactNum))
     return rows.map(r => ({
       number: r.number,
       uuid: r.uuid,
       status: r.status,
       archived: r.archived,
-      labels: "[]",
+      labels: r.labels ?? "[]",
       source: "leisure",
     }))
   }
@@ -460,6 +616,7 @@ export async function searchLocalIndexRows(db, query) {
       p.description,
       p.assignee,
       p.project,
+      ...(p.labels ?? []),
       ...(p.comments ?? []).map(c => c.body),
       ...(p.documents ?? []).map(d => d.content),
       ...(tagsByUuid.get(row.uuid) ?? []),
@@ -470,7 +627,7 @@ export async function searchLocalIndexRows(db, query) {
         uuid: row.uuid,
         status: row.status,
         archived: row.archived,
-        labels: "[]",
+        labels: JSON.stringify(p.labels ?? []),
         source: "leisure",
       })
     }
@@ -487,25 +644,162 @@ export async function fetchLocalSummariesByUuids(db, uuids) {
        json_extract(payload,'$.title') AS title,
        json_extract(payload,'$.archivedAt') AS archivedAt,
        json_extract(payload,'$.updatedAt') AS updatedAt,
-       json_extract(payload,'$.assignee') AS assignee
+       json_extract(payload,'$.assignee') AS assignee,
+       COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
      FROM local_tickets
      WHERE uuid IN (SELECT value FROM json_each(?))`,
     JSON.stringify(uuids),
   )
   for (const row of rows) {
-    byUuid.set(row.uuid, { ...row, labels: [], source: "leisure" })
+    let labels = []
+    try {
+      const parsed = JSON.parse(row.labels)
+      if (Array.isArray(parsed)) labels = parsed
+    } catch { /* ignore */ }
+    byUuid.set(row.uuid, { ...row, labels, source: "leisure" })
   }
   return byUuid
 }
 
 export function mergeIndexRows(linearRows, localRows) {
   if (!localRows.length) return linearRows
-  if (!linearRows.length) return localRows
+  if (!linearRows.length) return localRows.map(r => ({ ...r, source: "leisure" }))
+  const localNumbers = new Set(localRows.map(r => r.number))
+  const localUuids = new Set(localRows.map(r => r.uuid))
   const merged = [
     ...localRows.map(r => ({ ...r, source: "leisure" })),
-    ...linearRows.map(r => ({ ...r, source: r.source ?? "linear" })),
+    ...linearRows
+      .filter(r => !localNumbers.has(r.number) && !localUuids.has(r.uuid))
+      .map(r => ({ ...r, source: r.source ?? "linear" })),
   ]
   merged.sort((a, b) =>
     b.number - a.number || (a.source === b.source ? 0 : a.source === "leisure" ? -1 : 1))
   return merged
+}
+
+export async function listUnifiedIndex(db, query = "") {
+  const io = adapter(db)
+  const trimmed = String(query ?? "").trim()
+  const exactNum = /^AQU-([1-9]\d{0,9})$/i.exec(trimmed)?.[1]
+  const published = "snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)"
+  let linearRows = []
+  if (exactNum) {
+    linearRows = await safeAll(io,
+      `SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+       FROM tickets WHERE ${published} AND number=?`,
+      Number(exactNum),
+    )
+  } else if (trimmed) {
+    const terms = [...new Set((trimmed.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []))]
+    if (terms.length > 40) throw ticketError("Use 1 to 40 search terms")
+    if (terms.length) {
+      const unique = terms.sort((a, b) => b.length - a.length)
+      linearRows = await safeAll(io,
+        `SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+         FROM tickets WHERE ${published}
+           AND NOT EXISTS (
+             SELECT 1 FROM json_each(?) AS term
+             WHERE instr(lower(json_extract(payload, '$.id', '$.title', '$.description',
+               '$.comments', '$.labels', '$.documents', '$.project', '$.assignee')), term.value)=0
+           ) ORDER BY number DESC`,
+        JSON.stringify(unique),
+      )
+    }
+  } else {
+    linearRows = await safeAll(io,
+      `SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+       FROM tickets WHERE ${published} ORDER BY number DESC`,
+    )
+  }
+  const localRows = trimmed ? await searchLocalIndexRows(db, trimmed) : await localIndexRows(db)
+  return mergeIndexRows(linearRows, localRows)
+}
+
+export async function fetchTicketsByIndex(db, items) {
+  if (!items.length) return []
+  const io = adapter(db)
+  const linearNums = items.filter(i => i.source !== "leisure").map(i => i.number)
+  const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
+  const linearByNum = new Map()
+  if (linearNums.length) {
+    const rows = await safeAll(io,
+      `SELECT number, payload FROM tickets
+       WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)
+         AND number IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(linearNums),
+    )
+    for (const r of rows) linearByNum.set(r.number, JSON.parse(r.payload))
+  }
+  const localByUuid = new Map()
+  if (localUuids.length) {
+    const rows = await safeAll(io,
+      `SELECT uuid, payload FROM local_tickets
+       WHERE uuid IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(localUuids),
+    )
+    for (const r of rows) localByUuid.set(r.uuid, { ...JSON.parse(r.payload), source: "leisure" })
+  }
+  return items.map(item =>
+    item.source === "leisure" ? localByUuid.get(item.uuid) : linearByNum.get(item.number),
+  ).filter(Boolean)
+}
+
+export async function livePickup(db, org) {
+  const all = await listUnifiedIndex(db)
+  const todoItems = all.filter(i => !i.archived && i.status === "Todo")
+  const records = await fetchTicketsByIndex(db, todoItems)
+  const held = [], candidates = []
+  for (const record of records) {
+    const customTags = org?.ticketTags?.get(record.uuid) ?? []
+    const allLabels = [...(record.labels ?? []), ...customTags]
+    const human = allLabels.some(l => String(l).trim().toUpperCase() === "HITL")
+      || /^\s*\[HITL\]/i.test(record.title ?? "")
+      || /\[qa-walk-failure:pr-\d+\]/i.test((record.title ?? "") + "\n" + (record.description ?? ""))
+    const blocked = (record.relations?.blockedBy?.length ?? 0) > 0
+    if (human || blocked) {
+      held.push({ id: record.id, reason: human ? "HITL" : "blocked" })
+    } else {
+      candidates.push(record)
+    }
+  }
+  const rank = i => Number(i.priority?.value ?? i.priority) || 99
+  const numOf = i => Number(String(i.id ?? "").replace(/^AQU-/i, "")) || 0
+  candidates.sort((a, b) => rank(a) - rank(b) || numOf(a) - numOf(b))
+  return {
+    next: candidates[0]?.id ?? null,
+    eligible: candidates.length,
+    held,
+    candidates: candidates.slice(0, 20).map(c => ({
+      id: c.id,
+      title: c.title,
+      priority: c.priority,
+      project: c.project,
+      assignee: c.assignee,
+    })),
+  }
+}
+
+export async function listProjects(db) {
+  const io = adapter(db)
+  const localRows = await safeAll(io,
+    "SELECT number, uuid, archived, json_extract(payload,'$.project') AS project FROM local_tickets")
+  const linearRows = await safeAll(io,
+    `SELECT number, uuid, archived, json_extract(payload,'$.project') AS project
+     FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)`)
+  const localUuids = new Set(localRows.map(r => r.uuid))
+  const localNums = new Set(localRows.map(r => r.number))
+  const combined = [
+    ...localRows,
+    ...linearRows.filter(r => !localUuids.has(r.uuid) && !localNums.has(r.number)),
+  ]
+  const counts = new Map()
+  for (const row of combined) {
+    const name = typeof row.project === "string" ? row.project.trim() : ""
+    if (!name) continue
+    const entry = counts.get(name) ?? { name, total: 0, active: 0 }
+    entry.total++
+    if (!row.archived) entry.active++
+    counts.set(name, entry)
+  }
+  return [...counts.values()].sort((a, b) => b.active - a.active || a.name.localeCompare(b.name))
 }

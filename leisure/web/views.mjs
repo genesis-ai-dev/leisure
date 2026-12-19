@@ -553,11 +553,10 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
     value.append(...contents)
     props.append(el("dt", "", label), value)
   }
-  const isLocal = ticket.source === "leisure"
   const priority = name(ticket.priority)
   const priorityNum = Number.isInteger(Number(priority)) && Number(priority) >= 0 && Number(priority) < PRIORITIES.length
     ? Number(priority) : 0
-  if (editable && isLocal) {
+  if (editable) {
     const statusSelect = el("select", "prop-select")
     statusSelect.setAttribute("aria-label", "Status")
     statusSelect.dataset.setStatus = ticket.id
@@ -744,7 +743,7 @@ export function renderDetail(ticket, context = {}) {
   header.append(el("span", "number", ticket.id))
   if (isLocal) header.append(el("span", "local-badge", "Leisure"))
   if (ticket.archivedAt) header.append(el("span", "archived", "Archived"))
-  if (isLocal && context.editable) {
+  if (context.editable) {
     const actions = el("div", "byline-actions")
     const editBtn = el("button", "mini-btn", "Edit")
     editBtn.type = "button"
@@ -753,14 +752,18 @@ export function renderDetail(ticket, context = {}) {
     archiveBtn.type = "button"
     archiveBtn.dataset.toggleArchiveTicket = ticket.id
     archiveBtn.dataset.archived = String(!!ticket.archivedAt)
-    const confirming = context.confirmDeleteTicket === ticket.id
-    const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
-      confirming ? "Confirm delete" : "Delete")
-    delBtn.type = "button"
-    delBtn.dataset.deleteTicket = ticket.id
-    actions.append(editBtn, archiveBtn, delBtn)
+    actions.append(editBtn, archiveBtn)
+    if (isLocal) {
+      const confirming = context.confirmDeleteTicket === ticket.id
+      const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+        confirming ? "Confirm delete" : "Delete")
+      delBtn.type = "button"
+      delBtn.dataset.deleteTicket = ticket.id
+      actions.append(delBtn)
+    }
     header.append(actions)
-  } else if (!isLocal && ticketId.test(ticket.id)) {
+  }
+  if (!isLocal && ticketId.test(ticket.id)) {
     header.append(external("Open in Linear", linearBase + ticket.id))
   }
   paper.append(header, el("h2", "", ticket.title), properties(ticket, context),
@@ -787,7 +790,7 @@ export function renderDetail(ticket, context = {}) {
     entry.append(el("strong", "", item.title), prose("prose", item.content))
     return entry
   })
-  if (isLocal && context.editable) {
+  if (context.editable) {
     const fold = el("details")
     fold.open = true
     const comments = ticket.comments ?? []
