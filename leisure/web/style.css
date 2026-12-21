@@ -170,7 +170,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .cycle-dot.active { border-color: #16806c; background: #16806c; box-shadow: 0 0 0 2px #cde9df }
 .cycle-dot.upcoming { border-style: dashed; border-color: #3879a2 }
 .cycle-dot.completed { border-color: #258275; background: #258275 }
-.cycle-dot.empty { border-style: dashed; border-color: #aeb9b5 }
+.cycle-dot.is-empty { border-style: dashed; border-color: #aeb9b5 }
 .folder-icon { color: var(--swatch, var(--pine)); width: 15px; height: 15px }
 .cycle-pct { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto }
 
@@ -311,37 +311,74 @@ dd code { color: var(--muted) }
 .ticket .local-badge { font-size: 10.5px; padding: 1px 6px }
 .byline-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap }
 
-/* Detail inline Linear-style property pills */
+/* Detail inline Linear-style property pills & custom popover menus */
+.prop-dropdown { position: relative; display: inline-flex; max-width: min(320px, 100%) }
 .prop-pill {
   position: relative; display: inline-flex; align-items: center; gap: 7px;
-  min-height: 28px; max-width: min(320px, 100%);
+  min-height: 28px; max-width: 100%;
   padding: 3px 8px 3px 7px; margin-left: -7px;
   border-radius: 7px; border: 1px solid transparent;
   color: var(--ink); font-size: 13px; font-weight: 500;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
 }
 .prop-pill.is-empty { color: var(--muted); font-weight: 400 }
-.prop-pill.is-empty .folder-icon { opacity: .55 }
-.prop-pill:hover { background: var(--wash); border-color: var(--rule) }
-.prop-pill:focus-within {
-  background: var(--wash); border-color: #b7c8c2;
+.prop-pill.is-empty .folder-icon,
+.prop-option.is-empty .folder-icon { opacity: .55 }
+.prop-pill:hover,
+.prop-pill[aria-expanded=true] { background: var(--wash); border-color: var(--rule); color: var(--ink) }
+.prop-pill.is-empty:hover,
+.prop-pill.is-empty[aria-expanded=true] { color: var(--ink) }
+.prop-pill:focus-visible {
+  background: var(--wash); border-color: #b7c8c2; outline: none;
   box-shadow: 0 0 0 2px #14857333;
 }
-.prop-pill-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; pointer-events: none }
+.prop-pill-icon, .prop-option-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 17px; height: 17px; flex: none; pointer-events: none;
+}
+.prop-pill-icon .dot, .prop-option-icon .dot { margin: 0 }
+.prop-pill-icon .cycle-dot, .prop-option-icon .cycle-dot { width: 12px; height: 12px; margin: 0 }
 .prop-pill-text {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
 }
 .prop-pill-chevron {
   width: 13px; height: 13px; stroke-width: 1.9; color: var(--muted); flex: none;
   opacity: 0; margin-left: -2px; pointer-events: none;
-  transition: opacity .12s ease, color .12s ease;
+  transition: opacity .12s ease, color .12s ease, transform .12s ease;
 }
 .prop-pill:hover .prop-pill-chevron,
-.prop-pill:focus-within .prop-pill-chevron { opacity: .85; color: var(--pine) }
-.prop-select {
-  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
-  opacity: 0; cursor: pointer; appearance: none;
+.prop-pill:focus-visible .prop-pill-chevron,
+.prop-pill[aria-expanded=true] .prop-pill-chevron { opacity: .85; color: var(--pine) }
+.prop-pill[aria-expanded=true] .prop-pill-chevron { transform: rotate(180deg) }
+
+.prop-menu {
+  position: absolute; top: calc(100% + 4px); left: -7px; z-index: 40;
+  min-width: 215px; max-width: min(300px, 82vw); max-height: 290px; overflow: auto;
+  overscroll-behavior: contain; padding: 4px; border-radius: 10px;
+  background: white; border: 1px solid #d7deda;
+  box-shadow: 0 12px 32px #1527241f, 0 2px 6px #1527240d;
+  display: flex; flex-direction: column; gap: 1px;
 }
+.prop-menu.open-up { top: auto; bottom: calc(100% + 4px) }
+.prop-option {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 6px 8px; border-radius: 6px; font-size: 13px; font-weight: 450; color: var(--ink);
+  transition: background .1s ease;
+}
+.prop-option.is-empty { color: var(--muted) }
+.prop-option:hover, .prop-option:focus-visible { background: var(--wash); color: var(--ink); outline: none }
+.prop-option[aria-selected=true] { font-weight: 550; background: #eef5f1; color: var(--pine) }
+.prop-option-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; min-width: 0 }
+.prop-option-meta {
+  font-size: 11.5px; color: var(--muted); font-weight: 400;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 90px;
+}
+.prop-option-check {
+  width: 14px; height: 14px; stroke-width: 2.2; color: var(--pine); flex: none;
+  opacity: 0; margin-left: auto;
+}
+.prop-option[aria-selected=true] .prop-option-check { opacity: 1 }
+
 .prop-empty-icon { width: 15px; height: 15px; color: #9aa7a3; stroke-dasharray: 2 1.5 }
 .prio-icon { width: 15px; height: 15px; flex: none }
 .prio-icon .prio-urgent-bg { fill: #c84b31; stroke: none }
@@ -371,15 +408,36 @@ dd code { color: var(--muted) }
   border-radius: 50%; font-size: 13px; line-height: 1; color: inherit; opacity: .7;
 }
 .tag-remove:hover { opacity: 1; background: #00000014; color: inherit }
-.tag-add-form { display: inline-flex; align-items: center; gap: 4px }
+.tag-add-form {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 28px;
+  padding: 2px 6px 2px 7px; border-radius: 7px; border: 1px solid transparent;
+  color: var(--muted);
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+.tag-add-form:hover { background: var(--wash); border-color: var(--rule); color: var(--ink) }
+.tag-add-form:focus-within {
+  background: white; border-color: #b7c8c2; color: var(--ink);
+  box-shadow: 0 0 0 2px #14857333;
+}
+.tag-add-icon { width: 13px; height: 13px; stroke-width: 2; color: var(--muted); flex: none }
+.tag-add-form:hover .tag-add-icon,
+.tag-add-form:focus-within .tag-add-icon { color: var(--pine) }
 .tag-input {
-  border: 1px solid #d7deda; border-radius: 999px; padding: 2px 9px;
-  background: white; font-size: 12px; width: 128px;
+  border: none; background: transparent; outline: none; padding: 1px 0;
+  font-size: 13px; width: 84px; color: var(--ink);
+  transition: width .14s ease;
 }
+.tag-input::placeholder { color: var(--muted) }
+.tag-input:focus, .tag-input:not(:placeholder-shown) { width: 124px }
 .tag-add-btn {
-  font-size: 12px; font-weight: 550; padding: 2px 8px; border-radius: 999px;
-  border: 1px solid #d7deda; background: white; color: var(--pine);
+  font-size: 12px; font-weight: 550; padding: 2px 7px; border-radius: 5px;
+  color: var(--pine); background: transparent; opacity: 0;
+  transition: opacity .12s ease, background .12s ease;
 }
+.tag-add-form:hover .tag-add-btn,
+.tag-add-form:focus-within .tag-add-btn,
+.tag-add-form:has(.tag-input:not(:placeholder-shown)) .tag-add-btn { opacity: 1 }
+.tag-add-btn:hover { background: var(--mint); color: var(--pine) }
 
 .prose { line-height: 1.65; font-size: 15px; overflow-wrap: anywhere }
 .prose.empty-prose { color: var(--muted); font-style: italic }

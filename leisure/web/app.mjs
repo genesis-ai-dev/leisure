@@ -929,14 +929,22 @@ el("workspace").addEventListener("click", async event => {
   if (button) void select(button.dataset.id)
 })
 
-el("detail").addEventListener("change", async event => {
-  const statusSelect = event.target.closest("[data-set-status]")
-  if (statusSelect) {
-    ticketMutation++
+function closePropMenus(except = null) {
+  for (const menu of document.querySelectorAll(".prop-menu:not([hidden])")) {
+    if (menu === except) continue
+    menu.hidden = true
+    menu.classList.remove("open-up")
+    const trigger = menu.parentElement?.querySelector("[data-prop-trigger]")
+    if (trigger) trigger.setAttribute("aria-expanded", "false")
+  }
+}
+
+async function applyPropSelection(field, id, value) {
+  if (!field || !id) return
+  ticketMutation++
+  if (field === "status") {
     try {
-      const saved = await api("ticket", {
-        action: "update", id: statusSelect.dataset.setStatus, status: statusSelect.value,
-      })
+      const saved = await api("ticket", { action: "update", id, status: value })
       applyTicketPatch(saved)
       await load({ silent: true, preserve: true, refreshDetail: false })
     } catch (error) {
@@ -945,13 +953,9 @@ el("detail").addEventListener("change", async event => {
     }
     return
   }
-  const prioSelect = event.target.closest("[data-set-priority]")
-  if (prioSelect) {
-    ticketMutation++
+  if (field === "priority") {
     try {
-      const saved = await api("ticket", {
-        action: "update", id: prioSelect.dataset.setPriority, priority: Number(prioSelect.value),
-      })
+      const saved = await api("ticket", { action: "update", id, priority: Number(value) })
       applyTicketPatch(saved)
       await load({ silent: true, preserve: true, refreshDetail: false })
     } catch (error) {
@@ -960,13 +964,9 @@ el("detail").addEventListener("change", async event => {
     }
     return
   }
-  const assigneeSelect = event.target.closest("[data-set-assignee]")
-  if (assigneeSelect) {
-    ticketMutation++
+  if (field === "assignee") {
     try {
-      const saved = await api("ticket", {
-        action: "update", id: assigneeSelect.dataset.setAssignee, assignee: assigneeSelect.value || null,
-      })
+      const saved = await api("ticket", { action: "update", id, assignee: value || null })
       applyTicketPatch(saved)
       await load({ silent: true, preserve: true, refreshDetail: false })
     } catch (error) {
@@ -975,15 +975,11 @@ el("detail").addEventListener("change", async event => {
     }
     return
   }
-  const cycleSelect = event.target.closest("[data-assign-cycle]")
-  if (cycleSelect) {
-    ticketMutation++
-    const nextCycleId = cycleSelect.value || null
+  if (field === "cycle") {
+    const nextCycleId = value || null
     try {
-      await api("ticket", {
-        action: "set-cycle", id: cycleSelect.dataset.assignCycle, cycleId: nextCycleId,
-      })
-      if (currentTicket && currentTicket.id === cycleSelect.dataset.assignCycle) {
+      await api("ticket", { action: "set-cycle", id, cycleId: nextCycleId })
+      if (currentTicket && currentTicket.id === id) {
         currentTicket = {
           ...currentTicket,
           cycle: nextCycleId ? (cycles.find(c => c.id === nextCycleId) ?? null) : null,
@@ -997,15 +993,11 @@ el("detail").addEventListener("change", async event => {
     }
     return
   }
-  const folderSelect = event.target.closest("[data-assign-folder]")
-  if (folderSelect) {
-    ticketMutation++
-    const nextFolderId = folderSelect.value || null
+  if (field === "folder") {
+    const nextFolderId = value || null
     try {
-      await api("ticket", {
-        action: "set-folder", id: folderSelect.dataset.assignFolder, folderId: nextFolderId,
-      })
-      if (currentTicket && currentTicket.id === folderSelect.dataset.assignFolder) {
+      await api("ticket", { action: "set-folder", id, folderId: nextFolderId })
+      if (currentTicket && currentTicket.id === id) {
         currentTicket = {
           ...currentTicket,
           folder: nextFolderId ? (folders.find(f => f.id === nextFolderId) ?? null) : null,
@@ -1017,6 +1009,70 @@ el("detail").addEventListener("change", async event => {
       if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
       problem(error)
     }
+  }
+}
+
+document.addEventListener("click", event => {
+  if (!event.target.closest(".prop-dropdown")) closePropMenus()
+})
+
+el("detail").addEventListener("click", async event => {
+  const trigger = event.target.closest("[data-prop-trigger]")
+  if (trigger) {
+    const menu = trigger.parentElement?.querySelector(".prop-menu")
+    if (!menu) return
+    const opening = menu.hidden
+    closePropMenus(opening ? menu : null)
+    if (opening) {
+      menu.hidden = false
+      trigger.setAttribute("aria-expanded", "true")
+      const rect = trigger.getBoundingClientRect()
+      const spaceBelow = window.innerHeight - rect.bottom
+      menu.classList.toggle("open-up", spaceBelow < 260 && rect.top > spaceBelow)
+      const current = menu.querySelector("[aria-selected='true']") || menu.querySelector(".prop-option")
+      current?.focus({ preventScroll: true })
+    } else {
+      menu.hidden = true
+      menu.classList.remove("open-up")
+      trigger.setAttribute("aria-expanded", "false")
+    }
+    return
+  }
+  const option = event.target.closest("[data-prop-field]")
+  if (option) {
+    const { propField, ticketId, value } = option.dataset
+    const triggerBtn = option.closest(".prop-dropdown")?.querySelector("[data-prop-trigger]")
+    closePropMenus()
+    triggerBtn?.focus({ preventScroll: true })
+    if (triggerBtn && triggerBtn.dataset.value === value) return
+    await applyPropSelection(propField, ticketId, value)
+  }
+})
+
+el("detail").addEventListener("keydown", event => {
+  const menu = event.target.closest(".prop-menu")
+  if (!menu) return
+  const options = Array.from(menu.querySelectorAll(".prop-option"))
+  if (!options.length) return
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault()
+    const idx = options.indexOf(document.activeElement)
+    const next = event.key === "ArrowDown"
+      ? (idx + 1) % options.length
+      : (idx - 1 + options.length) % options.length
+    options[next].focus()
+  } else if (event.key === "Home") {
+    event.preventDefault()
+    options[0].focus()
+  } else if (event.key === "End") {
+    event.preventDefault()
+    options.at(-1).focus()
+  } else if (event.key === "Escape") {
+    event.preventDefault()
+    event.stopPropagation()
+    const triggerBtn = menu.parentElement?.querySelector("[data-prop-trigger]")
+    closePropMenus()
+    triggerBtn?.focus({ preventScroll: true })
   }
 })
 
@@ -1549,7 +1605,9 @@ document.addEventListener("keydown", async event => {
     event.preventDefault()
     openTicketModal()
   } else if (event.key === "Escape") {
-    if (document.body.dataset.detail === "true") el("back").click()
+    if (document.querySelector(".prop-menu:not([hidden])")) {
+      closePropMenus()
+    } else if (document.body.dataset.detail === "true") el("back").click()
     else if (search.value) {
       search.value = ""
       void load()

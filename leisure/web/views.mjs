@@ -128,22 +128,64 @@ function unassignedIcon() {
 
 function cyclePillIcon(cycle) {
   if (cycle) return el("span", "cycle-dot " + cycle.status)
-  return el("span", "cycle-dot empty")
+  return el("span", "cycle-dot is-empty")
 }
 
 function chevronIcon() {
   return icon("m6 8 4 4 4-4", "prop-pill-chevron")
 }
 
-function propPill({ iconNode, label, select, empty = false }) {
-  const pill = el("span", "prop-pill" + (empty ? " is-empty" : ""))
+function checkIcon() {
+  return icon("m4.5 10.5 3.5 3.5 7.5-8", "prop-option-check")
+}
+
+function propDropdown({
+  field, ticketId, ariaLabel, iconNode, label, value, options, empty = false,
+}) {
+  const wrap = el("div", "prop-dropdown")
+  wrap.dataset.propDropdown = field
+  wrap.dataset.ticketId = ticketId
+
+  const trigger = el("button", "prop-pill" + (empty ? " is-empty" : ""))
+  trigger.type = "button"
+  trigger.setAttribute("aria-haspopup", "listbox")
+  trigger.setAttribute("aria-expanded", "false")
+  trigger.setAttribute("aria-label", ariaLabel)
+  trigger.dataset.propTrigger = field
+  trigger.dataset.value = value ?? ""
   if (iconNode) {
     const iconWrap = el("span", "prop-pill-icon")
     iconWrap.append(iconNode)
-    pill.append(iconWrap)
+    trigger.append(iconWrap)
   }
-  pill.append(el("span", "prop-pill-text", label), chevronIcon(), select)
-  return pill
+  trigger.append(el("span", "prop-pill-text", label), chevronIcon())
+
+  const menu = el("div", "prop-menu")
+  menu.setAttribute("role", "listbox")
+  menu.setAttribute("aria-label", ariaLabel)
+  menu.hidden = true
+
+  for (const opt of options) {
+    const item = el("button", "prop-option" + (opt.empty ? " is-empty" : ""))
+    item.type = "button"
+    item.setAttribute("role", "option")
+    item.setAttribute("aria-selected", String(Boolean(opt.selected)))
+    item.dataset.propField = field
+    item.dataset.ticketId = ticketId
+    item.dataset.value = opt.value
+    if (opt.iconNode) {
+      const iWrap = el("span", "prop-option-icon")
+      iWrap.append(opt.iconNode)
+      item.append(iWrap)
+    }
+    item.append(el("span", "prop-option-label", opt.label))
+    if (opt.meta) item.append(el("span", "prop-option-meta", opt.meta))
+    item.append(checkIcon())
+    menu.append(item)
+  }
+
+  wrap.append(trigger, menu)
+  return wrap
 }
 
 function findStatusMeta(statusName, statuses = []) {
@@ -936,37 +978,36 @@ function properties(ticket, {
     ? statusList : [currentStatus, ...statusList]
 
   if (editable) {
-    const statusSelect = el("select", "prop-select")
-    statusSelect.setAttribute("aria-label", "Status")
-    statusSelect.dataset.setStatus = ticket.id
-    for (const s of statusOptions) {
-      const opt = document.createElement("option")
-      opt.value = s
-      opt.textContent = s
-      if (s === currentStatus) opt.selected = true
-      statusSelect.append(opt)
-    }
-    add("Status", propPill({
+    add("Status", propDropdown({
+      field: "status",
+      ticketId: ticket.id,
+      ariaLabel: "Status",
       iconNode: marker(ticket.status, statuses),
       label: currentStatus,
-      select: statusSelect,
+      value: currentStatus,
+      options: statusOptions.map(s => ({
+        value: s,
+        label: s,
+        iconNode: marker(s, statuses),
+        selected: s === currentStatus,
+      })),
     }))
 
-    const prioSelect = el("select", "prop-select")
-    prioSelect.setAttribute("aria-label", "Priority")
-    prioSelect.dataset.setPriority = ticket.id
-    PRIORITIES.forEach((label, idx) => {
-      const opt = document.createElement("option")
-      opt.value = String(idx)
-      opt.textContent = label
-      if (idx === priorityNum) opt.selected = true
-      prioSelect.append(opt)
-    })
-    add("Priority", propPill({
+    add("Priority", propDropdown({
+      field: "priority",
+      ticketId: ticket.id,
+      ariaLabel: "Priority",
       iconNode: priorityIcon(priorityNum),
       label: PRIORITIES[priorityNum],
-      select: prioSelect,
+      value: String(priorityNum),
       empty: priorityNum === 0,
+      options: PRIORITIES.map((label, idx) => ({
+        value: String(idx),
+        label,
+        iconNode: priorityIcon(idx),
+        selected: idx === priorityNum,
+        empty: idx === 0,
+      })),
     }))
   } else {
     add("Status", marker(ticket.status, statuses), currentStatus)
@@ -978,36 +1019,43 @@ function properties(ticket, {
   const assignedRaw = name(ticket.assignee).trim()
   const assignedValue = assignedPerson?.username || assignedRaw
   if (editable) {
-    const assigneeSelect = el("select", "prop-select")
-    assigneeSelect.setAttribute("aria-label", "Assignee")
-    assigneeSelect.dataset.setAssignee = ticket.id
-    const noneOpt = document.createElement("option")
-    noneOpt.value = ""
-    noneOpt.textContent = "Unassigned"
-    assigneeSelect.append(noneOpt)
     const seen = new Set()
+    const assigneeOptions = [{
+      value: "",
+      label: "Unassigned",
+      iconNode: unassignedIcon(),
+      selected: !assignedValue,
+      empty: true,
+    }]
     for (const p of people) {
       const key = p.username.toLowerCase()
       if (seen.has(key)) continue
       seen.add(key)
-      const opt = document.createElement("option")
-      opt.value = p.username
-      opt.textContent = p.displayName ? `${p.username} (${p.displayName})` : p.username
-      if (assignedValue && assignedValue.toLowerCase() === key) opt.selected = true
-      assigneeSelect.append(opt)
+      assigneeOptions.push({
+        value: p.username,
+        label: p.username,
+        meta: p.displayName || "",
+        iconNode: avatarNode(p, "xs", people),
+        selected: Boolean(assignedValue && assignedValue.toLowerCase() === key),
+      })
     }
     if (assignedValue && !seen.has(assignedValue.toLowerCase())) {
-      const opt = document.createElement("option")
-      opt.value = assignedValue
-      opt.textContent = assignedValue
-      opt.selected = true
-      assigneeSelect.append(opt)
+      assigneeOptions.push({
+        value: assignedValue,
+        label: assignedValue,
+        iconNode: avatarNode(assignedPerson ?? assignedValue, "xs", people),
+        selected: true,
+      })
     }
-    const items = [propPill({
+    const items = [propDropdown({
+      field: "assignee",
+      ticketId: ticket.id,
+      ariaLabel: "Assignee",
       iconNode: assignedValue ? avatarNode(assignedPerson ?? assignedValue, "xs", people) : unassignedIcon(),
       label: assignedValue || "Unassigned",
-      select: assigneeSelect,
+      value: assignedValue || "",
       empty: !assignedValue,
+      options: assigneeOptions,
     })]
     if (assignedValue) {
       const jump = el("button", "prop-link", "Filter")
@@ -1024,25 +1072,31 @@ function properties(ticket, {
 
   // Cycle property
   if (editable) {
-    const select = el("select", "prop-select")
-    select.setAttribute("aria-label", "Cycle")
-    select.dataset.assignCycle = ticket.id
-    const none = document.createElement("option")
-    none.value = ""
-    none.textContent = "No cycle"
-    select.append(none)
-    for (const c of cycles) {
-      const opt = document.createElement("option")
-      opt.value = c.id
-      opt.textContent = `#${c.number} ${c.name} (${c.status})`
-      if (ticket.cycle?.id === c.id) opt.selected = true
-      select.append(opt)
-    }
-    const items = [propPill({
+    const cycleOptions = [
+      {
+        value: "",
+        label: "No cycle",
+        iconNode: cyclePillIcon(null),
+        selected: !ticket.cycle,
+        empty: true,
+      },
+      ...cycles.map(c => ({
+        value: c.id,
+        label: `#${c.number} ${c.name}`,
+        meta: c.status,
+        iconNode: cyclePillIcon(c),
+        selected: ticket.cycle?.id === c.id,
+      })),
+    ]
+    const items = [propDropdown({
+      field: "cycle",
+      ticketId: ticket.id,
+      ariaLabel: "Cycle",
       iconNode: cyclePillIcon(ticket.cycle),
       label: ticket.cycle ? `#${ticket.cycle.number} ${ticket.cycle.name}` : "No cycle",
-      select,
+      value: ticket.cycle?.id ?? "",
       empty: !ticket.cycle,
+      options: cycleOptions,
     })]
     if (ticket.cycle) {
       const jump = el("button", "prop-link", "Filter")
@@ -1058,25 +1112,30 @@ function properties(ticket, {
 
   // Folder property
   if (editable) {
-    const select = el("select", "prop-select")
-    select.setAttribute("aria-label", "Folder")
-    select.dataset.assignFolder = ticket.id
-    const none = document.createElement("option")
-    none.value = ""
-    none.textContent = "No folder"
-    select.append(none)
-    for (const f of folders) {
-      const opt = document.createElement("option")
-      opt.value = f.id
-      opt.textContent = f.name
-      if (ticket.folder?.id === f.id) opt.selected = true
-      select.append(opt)
-    }
-    const items = [propPill({
+    const folderOptions = [
+      {
+        value: "",
+        label: "No folder",
+        iconNode: folderIcon("slate"),
+        selected: !ticket.folder,
+        empty: true,
+      },
+      ...folders.map(f => ({
+        value: f.id,
+        label: f.name,
+        iconNode: folderIcon(f.color),
+        selected: ticket.folder?.id === f.id,
+      })),
+    ]
+    const items = [propDropdown({
+      field: "folder",
+      ticketId: ticket.id,
+      ariaLabel: "Folder",
       iconNode: folderIcon(ticket.folder ? ticket.folder.color : "slate"),
       label: ticket.folder ? ticket.folder.name : "No folder",
-      select,
+      value: ticket.folder?.id ?? "",
       empty: !ticket.folder,
+      options: folderOptions,
     })]
     if (ticket.folder) {
       const jump = el("button", "prop-link", "Filter")
@@ -1118,6 +1177,7 @@ function properties(ticket, {
     if (editable) {
       const form = el("form", "tag-add-form")
       form.dataset.addTagForm = ticket.id
+      const plus = icon("M10 4.5v11M4.5 10h11", "tag-add-icon")
       const input = el("input", "tag-input")
       input.setAttribute("list", "tag-suggestions")
       input.setAttribute("aria-label", "Add tag")
@@ -1126,7 +1186,7 @@ function properties(ticket, {
       input.autocomplete = "off"
       const btn = el("button", "tag-add-btn", "Add")
       btn.type = "submit"
-      form.append(input, btn)
+      form.append(plus, input, btn)
       chips.push(form)
     }
     add("Tags", ...chips)
@@ -1186,12 +1246,11 @@ function captureDetailState(detail, { clearCommentDraft = false, clearTagDraft =
   let focusKey = null
   const active = document.activeElement
   if (active && detail.contains(active)) {
-    if (active.dataset?.setStatus) focusKey = { sel: "[data-set-status]" }
-    else if (active.dataset?.setPriority) focusKey = { sel: "[data-set-priority]" }
-    else if (active.dataset?.setAssignee) focusKey = { sel: "[data-set-assignee]" }
-    else if (active.dataset?.assignCycle) focusKey = { sel: "[data-assign-cycle]" }
-    else if (active.dataset?.assignFolder) focusKey = { sel: "[data-assign-folder]" }
-    else if (active === commentBox) {
+    if (active.dataset?.propTrigger) {
+      focusKey = { sel: `[data-prop-trigger="${active.dataset.propTrigger}"]` }
+    } else if (active.dataset?.propField) {
+      focusKey = { sel: `[data-prop-trigger="${active.dataset.propField}"]` }
+    } else if (active === commentBox) {
       focusKey = { sel: "[data-add-comment-form] textarea", start: active.selectionStart, end: active.selectionEnd }
     } else if (active === tagBox) {
       focusKey = { sel: "[data-add-tag-form] input", start: active.selectionStart, end: active.selectionEnd }

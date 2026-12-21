@@ -59,6 +59,13 @@ try {
   })
   await page.goto(url)
   const detail = page.locator("#detail")
+  const chooseProp = async (fieldLabel, optionText) => {
+    await detail.getByRole("button", { name: fieldLabel, exact: true }).click()
+    const menu = detail.getByRole("listbox", { name: fieldLabel })
+    await expect(menu).toBeVisible()
+    await expect(menu.locator(".prop-option-icon").first()).toBeVisible()
+    await menu.getByRole("option", { name: optionText }).click()
+  }
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
   await expect(detail.getByRole("link", { name: "Open in Linear" }))
     .toHaveAttribute("href", linearBase + "AQU-101")
@@ -154,8 +161,11 @@ try {
 
   // Assign AQU-101 to Cycle, Folder and add a custom tag
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
-  await detail.getByLabel("Cycle").selectOption({ label: "#1 Winter Sprint (active)" })
-  await detail.getByLabel("Folder").selectOption({ label: "Platform" })
+  const emptyCycleBox = await detail.locator("[data-prop-trigger='cycle'] .cycle-dot.is-empty").boundingBox()
+  expect(emptyCycleBox.width).toBeLessThanOrEqual(16)
+  expect(emptyCycleBox.height).toBeLessThanOrEqual(16)
+  await chooseProp("Cycle", /#1 Winter Sprint/)
+  await chooseProp("Folder", "Platform")
   await detail.getByLabel("Add tag").fill("urgent")
   await detail.getByRole("button", { name: "Add", exact: true }).click()
   await expect(detail).toContainText("urgent")
@@ -235,9 +245,9 @@ try {
 
   // Assign AQU-101 to the expired cycle and verify it immediately rolls into the active cycle
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
-  await detail.getByLabel("Cycle").selectOption({ label: "#3 Expired Sprint (completed)" })
+  await chooseProp("Cycle", /#3 Expired Sprint/)
   await expect(page.locator("#status")).toContainText("Rolled over 1 incomplete ticket(s)")
-  await expect(detail.getByLabel("Cycle")).toHaveValue(/.+/)
+  await expect(detail.getByRole("button", { name: "Cycle", exact: true })).toContainText("Winter Sprint")
   await expect(page.locator("#cycles-nav").getByRole("button", { name: /Winter Sprint/ }))
     .toContainText("0/1")
 
@@ -265,12 +275,12 @@ try {
   await expect(detail.locator(".description code")).toHaveText("AQU-###")
 
   // Inline status and priority updates, and Markdown comment on AQU-102
-  await expect(detail.getByLabel("Priority")).toHaveValue("2")
-  await detail.getByLabel("Priority").selectOption("1")
-  await expect(detail.getByLabel("Priority")).toHaveValue("1")
-  await detail.getByLabel("Status").selectOption("Dispatched")
-  await expect(detail.getByLabel("Status")).toHaveValue("Dispatched")
-  await expect(detail.getByLabel("Priority")).toHaveValue("1")
+  await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "2")
+  await chooseProp("Priority", "Urgent")
+  await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "1")
+  await chooseProp("Status", "Dispatched")
+  await expect(detail.getByRole("button", { name: "Status", exact: true })).toHaveAttribute("data-value", "Dispatched")
+  await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "1")
   await detail.getByLabel("Add comment").fill("First **native** comment.")
   await detail.getByRole("button", { name: "Post comment" }).click()
   await expect(detail.locator(".entry .prose strong")).toHaveText("native")
@@ -283,7 +293,7 @@ try {
   await ticketModal.getByLabel("Priority").selectOption("3")
   await ticketModal.getByRole("button", { name: "Save changes" }).click()
   await expect(detail.getByRole("heading")).toHaveText("Ship native Leisure tickets v2")
-  await expect(detail.getByLabel("Priority")).toHaveValue("3")
+  await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "3")
 
   await detail.getByRole("button", { name: "Delete" }).click()
   await detail.getByRole("button", { name: "Confirm delete" }).click()
@@ -291,8 +301,8 @@ try {
   await expect(detail.locator(".byline .number")).toHaveText("AQU-101")
 
   // Inline priority update on a Linear-mirrored ticket
-  await detail.getByLabel("Priority").selectOption("2")
-  await expect(detail.getByLabel("Priority")).toHaveValue("2")
+  await chooseProp("Priority", "High")
+  await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "2")
 
   // Remove a Linear-synced tag directly from the ticket's tag list
   await expect(detail.getByRole("button", { name: "Remove tag LinearSync" })).toBeVisible()
@@ -354,11 +364,11 @@ try {
     globalThis.__observer.observe(node, { childList: true, subtree: true, characterData: true })
   })
 
-  await detail.getByLabel("Assignee").selectOption("mthomas")
-  await expect(detail.getByLabel("Assignee")).toHaveValue("mthomas")
-  await expect(detail.locator("dd img.avatar-img")).toHaveCount(1)
-  await detail.getByLabel("Status").selectOption("Code Review")
-  await expect(detail.getByLabel("Status")).toHaveValue("Code Review")
+  await chooseProp("Assignee", /mthomas/)
+  await expect(detail.getByRole("button", { name: "Assignee", exact: true })).toHaveAttribute("data-value", "mthomas")
+  await expect(detail.locator("[data-prop-trigger='assignee'] img.avatar-img")).toHaveCount(1)
+  await chooseProp("Status", "Code Review")
+  await expect(detail.getByRole("button", { name: "Status", exact: true })).toHaveAttribute("data-value", "Code Review")
   await detail.getByLabel("Add comment").fill("Smooth **no-flash** comment.")
   await detail.getByRole("button", { name: "Post comment" }).click()
   await expect(detail.locator(".entry .prose strong", { hasText: "no-flash" })).toBeVisible()
