@@ -4,7 +4,7 @@ import {
   loadOrgState, rolloverExpiredCycles,
 } from "./organize.mjs"
 import {
-  addLocalComment, branchSlugForTicket, createLocalTicket, deleteLocalTicket,
+  addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
   fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
   STATUSES, updateLocalTicket,
 } from "./tickets.mjs"
@@ -163,7 +163,7 @@ export default {
       const { pathname, searchParams } = new URL(request.url)
       const db = env.DB
 
-      // Live Leisure ticket & organization API (/v1/issues, /v1/queue, /v1/cycles, /v1/folders, /v1/tags, /v1/projects, /v1/statuses)
+      // Live Leisure ticket & organization API (/v1/issues, /v1/queue/next, /v1/queue/claim, /v1/cycles, /v1/folders, /v1/tags, /v1/projects, /v1/statuses)
       if (pathname === "/v1/issues") {
         if (request.method === "GET") return await handleListIssues(db, searchParams)
         if (request.method === "POST") {
@@ -217,6 +217,8 @@ export default {
           const updated = await updateLocalTicket(db, {
             ...resolveRefs(parsed.data, org),
             id: ref,
+            // `comment` is stored in the same write as the other changes.
+            commentAuthor: parsed.data.commentAuthor || parsed.data.author || actor.owner,
           })
           return reply(decorate(updated, await loadOrgState(db)))
         }
@@ -231,6 +233,21 @@ export default {
         await rolloverExpiredCycles(db)
         const org = await loadOrgState(db)
         return reply(await livePickup(db, org))
+      }
+
+      if (pathname === "/v1/queue/claim") {
+        if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405)
+        const parsed = await readJsonBody(request)
+        if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+        await rolloverExpiredCycles(db)
+        const result = await claimLocalTicket(db, {
+          id: parsed.data.id,
+          assignee: parsed.data.assignee,
+          comment: parsed.data.comment,
+          author: parsed.data.author || actor.owner,
+        }, await loadOrgState(db))
+        if (!result.claimed) return reply(result)
+        return reply({ claimed: true, ticket: decorate(result.ticket, await loadOrgState(db)) })
       }
 
       if (pathname === "/v1/statuses") {

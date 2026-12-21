@@ -15,7 +15,7 @@ import {
 } from "./organize.mjs"
 import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
 import {
-  addLocalComment, branchSlugForTicket, createLocalTicket, deleteLocalTicket,
+  addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
   getLocalTicket, listProjects, livePickup, localIndexRows, mergeIndexRows,
   searchLocalIndexRows, updateLocalTicket,
 } from "./tickets.mjs"
@@ -37,6 +37,7 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   aq search voice rename   Search titles, descriptions, labels and comments
   aq list [status]         List tickets (filter by status, --project, --assignee, --cycle, --folder, --tag)
   aq next                  Preview eligible Todo work without claiming it
+  aq claim [AQU-123]       Take the next eligible Todo ticket, or the one named (Todo → Dispatched)
   aq projects              List projects and ticket counts
   aq cycles                List cycles and progress
   aq cycle <action> ...    create, update, show, assign, unassign, rollover [from [to]], delete
@@ -59,6 +60,8 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   --remove-tag <name>      Remove tag on ticket update (repeatable)
   --any-tag                Match tickets with any selected --tag (default: all)
   --blocked-by <AQU-###>   Set blocking ticket IDs (repeatable)
+  --link <url>             Attach a link such as the pull request on ticket update (repeatable)
+  --expect-status <s>      Update only if the ticket is in this status
   --start / --end          Cycle start/end dates (YYYY-MM-DD)
   --description <text>     Optional ticket, cycle or folder description
   --color <name>           Folder or tag color (pine, teal, amber, indigo, coral, plum, sage, slate)
@@ -122,6 +125,12 @@ async function filteredTickets(db, {
   return results
 }
 
+function formatClaim(result) {
+  if (result.claimed) return `Claimed ${result.ticket.id}  ${result.ticket.title}\nBranch: ${result.ticket.gitBranchName}`
+  const held = result.held?.length ? ` (${result.held.length} held)` : ""
+  return `Nothing claimed: ${result.reason}${held}`
+}
+
 async function runRemoteCli(cmd, args, values, limit) {
   const client = createRemoteClient({ dir: home })
   const statusVal = values.status ?? values.state
@@ -164,6 +173,8 @@ async function runRemoteCli(cmd, args, values, limit) {
         ...(values["add-tag"]?.length ? { addTags: values["add-tag"] } : {}),
         ...(values["remove-tag"]?.length ? { removeTags: values["remove-tag"] } : {}),
         ...(values["blocked-by"]?.length ? { blockedBy: values["blocked-by"] } : {}),
+        ...(values.link?.length ? { links: values.link.map(url => ({ url })) } : {}),
+        ...(values["expect-status"] ? { expectedStatus: values["expect-status"] } : {}),
       })
       return show(values.json ? JSON.stringify({ result: updated }) : `Updated ${updated.id}  ${updated.title}`)
     }
@@ -216,6 +227,14 @@ async function runRemoteCli(cmd, args, values, limit) {
       result.next ? `Next candidate: ${result.next}` : "No eligible work",
       ...result.held.map(i => `${i.id}  ${i.reason}`),
     ].join("\n"))
+  }
+
+  if (cmd === "claim") {
+    const result = await client.claimNext({
+      ...(args[0] ? { id: args[0] } : {}),
+      ...(values.assignee ? { assignee: values.assignee } : {}),
+    })
+    return show(values.json ? JSON.stringify({ result }) : formatClaim(result))
   }
 
   if (cmd === "projects") {
@@ -428,6 +447,8 @@ async function runTicketCli(cmd, args, values) {
         ...(values["add-tag"]?.length ? { addTags: values["add-tag"] } : {}),
         ...(values["remove-tag"]?.length ? { removeTags: values["remove-tag"] } : {}),
         ...(values["blocked-by"]?.length ? { blockedBy: values["blocked-by"] } : {}),
+        ...(values.link?.length ? { links: values.link.map(url => ({ url })) } : {}),
+        ...(values["expect-status"] ? { expectedStatus: values["expect-status"] } : {}),
       })
       const enriched = { ...enrichTicket(updated, await loadOrgState(db)), gitBranchName: branchSlugForTicket(updated) }
       return show(values.json ? JSON.stringify({ result: enriched }) : `Updated ${enriched.id}  ${enriched.title}`)
@@ -661,6 +682,8 @@ async function main() {
       "remove-tag": { type: "string", multiple: true },
       "any-tag": { type: "boolean" },
       "blocked-by": { type: "string", multiple: true },
+      link: { type: "string", multiple: true },
+      "expect-status": { type: "string" },
       status: { type: "string" },
       state: { type: "string" },
       priority: { type: "string" },
@@ -712,7 +735,7 @@ async function main() {
   }
 
   const remoteCapable = [
-    "create", "ticket", "brief", "list", "search", "next", "projects",
+    "create", "ticket", "brief", "list", "search", "next", "claim", "projects",
     "cycle", "cycles", "folder", "folders", "tag", "tags",
   ]
   if (remoteCapable.includes(cmd) && shouldUseRemote(values)) {
@@ -724,6 +747,24 @@ async function main() {
   }
   if (cmd === "create" || cmd === "ticket") {
     return await runTicketCli(cmd, args, values)
+  }
+  if (cmd === "claim") {
+    const db = openLedger(home, true)
+    try {
+      const claimed = await claimLocalTicket(db, {
+        ...(args[0] ? { id: args[0] } : {}),
+        ...(values.assignee ? { assignee: values.assignee } : {}),
+      }, await loadOrgState(db))
+      const result = claimed.claimed
+        ? { claimed: true, ticket: {
+          ...enrichTicket(claimed.ticket, await loadOrgState(db)),
+          gitBranchName: branchSlugForTicket(claimed.ticket),
+        } }
+        : claimed
+      return show(values.json ? JSON.stringify({ result }) : formatClaim(result))
+    } finally {
+      db.close()
+    }
   }
   if (cmd === "projects") {
     const db = openLedger(home, false)

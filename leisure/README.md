@@ -81,6 +81,10 @@ before relying on a snapshot. A fresh download can reflect an older board.
   `--limit` to change the default of 20 results.
 - `next` previews work without claiming it. Check the live queue before
   acting. New claims and blockers can arrive between refreshes.
+- `claim` takes the next eligible `Todo` ticket, or the one you name, and
+  moves it to `Dispatched`. It needs a connection unless you pass `--local`.
+  Of two claimants, only one gets the ticket. See
+  [Taking work](AGENTS-GUIDE.md#taking-work).
 - `verify` recalculates the local snapshot digest and counts.
 - [Agent reads](AGENTS-GUIDE.md) use `aq context` to check the latest
   comparison before returning local results.
