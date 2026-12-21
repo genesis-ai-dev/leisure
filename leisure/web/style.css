@@ -170,6 +170,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .cycle-dot.active { border-color: #16806c; background: #16806c; box-shadow: 0 0 0 2px #cde9df }
 .cycle-dot.upcoming { border-style: dashed; border-color: #3879a2 }
 .cycle-dot.completed { border-color: #258275; background: #258275 }
+.cycle-dot.empty { border-style: dashed; border-color: #aeb9b5 }
 .folder-icon { color: var(--swatch, var(--pine)); width: 15px; height: 15px }
 .cycle-pct { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto }
 
@@ -297,9 +298,9 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 .byline a { gap: 3px }
 .byline .number { font-size: 14px }
 h2 { margin: 15px 0 22px; font-size: clamp(22px, 2vw, 30px); line-height: 1.23; letter-spacing: -.75px }
-dl { display: grid; grid-template-columns: 90px 1fr; gap: 10px 10px; font-size: 13px; align-items: start }
-dt { color: var(--muted); padding-top: 2px }
-dd { flex-wrap: wrap; margin: 0; gap: 6px }
+dl { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 13px; align-items: center }
+dt { color: var(--muted); padding-top: 0; font-size: 12.5px }
+dd { flex-wrap: wrap; margin: 0; gap: 6px; min-height: 28px }
 dd code { color: var(--muted) }
 .label, .archived, .local-badge {
   font-size: 12px; font-weight: 500; padding: 2px 7px; border-radius: 6px;
@@ -310,15 +311,50 @@ dd code { color: var(--muted) }
 .ticket .local-badge { font-size: 10.5px; padding: 1px 6px }
 .byline-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap }
 
-/* Detail inline org controls */
+/* Detail inline Linear-style property pills */
+.prop-pill {
+  position: relative; display: inline-flex; align-items: center; gap: 7px;
+  min-height: 28px; max-width: min(320px, 100%);
+  padding: 3px 8px 3px 7px; margin-left: -7px;
+  border-radius: 7px; border: 1px solid transparent;
+  color: var(--ink); font-size: 13px; font-weight: 500;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.prop-pill.is-empty { color: var(--muted); font-weight: 400 }
+.prop-pill.is-empty .folder-icon { opacity: .55 }
+.prop-pill:hover { background: var(--wash); border-color: var(--rule) }
+.prop-pill:focus-within {
+  background: var(--wash); border-color: #b7c8c2;
+  box-shadow: 0 0 0 2px #14857333;
+}
+.prop-pill-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; pointer-events: none }
+.prop-pill-text {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
+}
+.prop-pill-chevron {
+  width: 13px; height: 13px; stroke-width: 1.9; color: var(--muted); flex: none;
+  opacity: 0; margin-left: -2px; pointer-events: none;
+  transition: opacity .12s ease, color .12s ease;
+}
+.prop-pill:hover .prop-pill-chevron,
+.prop-pill:focus-within .prop-pill-chevron { opacity: .85; color: var(--pine) }
 .prop-select {
-  border: 1px solid #d7deda; border-radius: 7px; padding: 3px 8px;
-  background: white; color: var(--ink); font-size: 13px; max-width: 280px;
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+  opacity: 0; cursor: pointer; appearance: none;
 }
-.prop-select:hover { border-color: #b7c8c2 }
+.prop-empty-icon { width: 15px; height: 15px; color: #9aa7a3; stroke-dasharray: 2 1.5 }
+.prio-icon { width: 15px; height: 15px; flex: none }
+.prio-icon .prio-urgent-bg { fill: #c84b31; stroke: none }
+.prio-icon .prio-urgent-fg { stroke: white; stroke-width: 1.8 }
+.prio-icon .prio-bar-on { fill: #4a5a57; stroke: none }
+.prio-icon.prio-2 .prio-bar-on { fill: #b97d12 }
+.prio-icon .prio-bar-off { fill: #d5ddd9; stroke: none }
+.prio-icon.prio-0 path { stroke: #9aa7a3; stroke-width: 1.8 }
 .prop-link {
-  font-size: 12px; color: var(--pine); padding: 2px 7px; border-radius: 6px; font-weight: 550;
+  font-size: 11.5px; color: var(--muted); padding: 2px 7px; border-radius: 6px; font-weight: 500;
+  opacity: .75; transition: opacity .12s ease, background .12s ease, color .12s ease;
 }
+.prop-link:hover { opacity: 1; background: var(--wash); color: var(--pine) }
 .tag-chip {
   display: inline-flex; align-items: center; gap: 3px;
   border-radius: 999px; font-size: 12px; font-weight: 500;
@@ -456,6 +492,23 @@ dialog input, dialog select, dialog textarea {
   display: block; width: 100%; border: 1px solid var(--rule); padding: 9px 10px;
   border-radius: 8px; margin: 6px 0 14px; font-weight: 400; background: white;
 }
+.select-wrap { position: relative; display: block; margin: 6px 0 14px }
+.select-wrap select {
+  margin: 0; padding: 8px 30px 8px 10px; appearance: none;
+  background: #fbfcfa; border: 1px solid #d7deda; border-radius: 8px;
+  font-weight: 500; color: var(--ink);
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+.select-wrap select:hover { background: var(--wash); border-color: #b7c8c2 }
+.select-wrap select:focus {
+  background: white; border-color: var(--pine); outline: none;
+  box-shadow: 0 0 0 3px #12594e1f;
+}
+.select-chevron {
+  position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
+  width: 15px; height: 15px; stroke-width: 1.9; color: var(--muted); pointer-events: none;
+}
+.select-wrap:hover .select-chevron { color: var(--pine) }
 dialog textarea { resize: vertical; min-height: 120px; line-height: 1.5; font-family: inherit }
 .ticket-dialog { max-width: min(620px, 94vw) }
 .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }

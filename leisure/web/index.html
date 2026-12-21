@@ -78,16 +78,22 @@
       <div id="ticket-desc-preview" class="prose desc-preview" hidden></div>
       <div class="field-grid">
         <label>Status
-          <select id="ticket-status"></select>
+          <span class="select-wrap">
+            <select id="ticket-status"></select>
+            <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+          </span>
         </label>
         <label>Priority
-          <select id="ticket-priority">
-            <option value="0">None</option>
-            <option value="1">Urgent</option>
-            <option value="2">High</option>
-            <option value="3">Medium</option>
-            <option value="4">Low</option>
-          </select>
+          <span class="select-wrap">
+            <select id="ticket-priority">
+              <option value="0">None</option>
+              <option value="1">Urgent</option>
+              <option value="2">High</option>
+              <option value="3">Medium</option>
+              <option value="4">Low</option>
+            </select>
+            <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+          </span>
         </label>
       </div>
       <div class="field-grid">
@@ -100,10 +106,16 @@
       </div>
       <div class="field-grid">
         <label>Cycle
-          <select id="ticket-cycle"></select>
+          <span class="select-wrap">
+            <select id="ticket-cycle"></select>
+            <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+          </span>
         </label>
         <label>Folder
-          <select id="ticket-folder"></select>
+          <span class="select-wrap">
+            <select id="ticket-folder"></select>
+            <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+          </span>
         </label>
       </div>
       <label id="ticket-tags-field">Tags
@@ -146,7 +158,10 @@
       <h2 id="rollover-title">Roll over incomplete tickets</h2>
       <p id="rollover-note" class="dialog-note"></p>
       <label>Move incomplete tickets to
-        <select id="rollover-target" required></select>
+        <span class="select-wrap">
+          <select id="rollover-target" required></select>
+          <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+        </span>
       </label>
       <p id="rollover-error" class="form-error" role="status"></p>
       <div class="dialog-actions">
@@ -204,14 +219,17 @@
         <input id="status-name" required maxlength="48" placeholder="e.g. In Review" autocomplete="off">
       </label>
       <label>Category
-        <select id="status-category">
-          <option value="triage">Triage</option>
-          <option value="backlog">Backlog</option>
-          <option value="todo" selected>Todo</option>
-          <option value="in_progress">In Progress</option>
-          <option value="done">Done</option>
-          <option value="canceled">Canceled</option>
-        </select>
+        <span class="select-wrap">
+          <select id="status-category">
+            <option value="triage">Triage</option>
+            <option value="backlog">Backlog</option>
+            <option value="todo" selected>Todo</option>
+            <option value="in_progress">In Progress</option>
+            <option value="done">Done</option>
+            <option value="canceled">Canceled</option>
+          </select>
+          <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+        </span>
       </label>
       <fieldset class="swatches">
         <legend>Color</legend>

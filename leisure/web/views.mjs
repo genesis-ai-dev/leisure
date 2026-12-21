@@ -77,6 +77,75 @@ function folderIcon(color) {
     "folder-icon " + colorClass(color))
 }
 
+function priorityIcon(num) {
+  const ns = "http://www.w3.org/2000/svg"
+  const svg = document.createElementNS(ns, "svg")
+  svg.setAttribute("viewBox", "0 0 16 16")
+  svg.setAttribute("aria-hidden", "true")
+  svg.setAttribute("class", `prio-icon prio-${num}`)
+  if (num === 1) {
+    const rect = document.createElementNS(ns, "rect")
+    rect.setAttribute("x", "2")
+    rect.setAttribute("y", "2")
+    rect.setAttribute("width", "12")
+    rect.setAttribute("height", "12")
+    rect.setAttribute("rx", "3")
+    rect.setAttribute("class", "prio-urgent-bg")
+    const mark = document.createElementNS(ns, "path")
+    mark.setAttribute("d", "M8 4.8v3.8M8 11.2h.01")
+    mark.setAttribute("class", "prio-urgent-fg")
+    svg.append(rect, mark)
+    return svg
+  }
+  if (num === 0) {
+    const dashes = document.createElementNS(ns, "path")
+    dashes.setAttribute("d", "M2.5 8h2.5M6.75 8h2.5M11 8h2.5")
+    svg.append(dashes)
+    return svg
+  }
+  const active = num === 2 ? 3 : num === 3 ? 2 : 1
+  const bars = [
+    [3, 10, 2.4, 3.5],
+    [6.8, 6.8, 2.4, 6.7],
+    [10.6, 3.5, 2.4, 10],
+  ]
+  bars.forEach(([x, y, w, h], idx) => {
+    const bar = document.createElementNS(ns, "rect")
+    bar.setAttribute("x", String(x))
+    bar.setAttribute("y", String(y))
+    bar.setAttribute("width", String(w))
+    bar.setAttribute("height", String(h))
+    bar.setAttribute("rx", "0.9")
+    bar.setAttribute("class", idx < active ? "prio-bar-on" : "prio-bar-off")
+    svg.append(bar)
+  })
+  return svg
+}
+
+function unassignedIcon() {
+  return icon("M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6m-5.5 6.5a5.5 5.5 0 0 1 11 0", "prop-empty-icon")
+}
+
+function cyclePillIcon(cycle) {
+  if (cycle) return el("span", "cycle-dot " + cycle.status)
+  return el("span", "cycle-dot empty")
+}
+
+function chevronIcon() {
+  return icon("m6 8 4 4 4-4", "prop-pill-chevron")
+}
+
+function propPill({ iconNode, label, select, empty = false }) {
+  const pill = el("span", "prop-pill" + (empty ? " is-empty" : ""))
+  if (iconNode) {
+    const iconWrap = el("span", "prop-pill-icon")
+    iconWrap.append(iconNode)
+    pill.append(iconWrap)
+  }
+  pill.append(el("span", "prop-pill-text", label), chevronIcon(), select)
+  return pill
+}
+
 function findStatusMeta(statusName, statuses = []) {
   const key = name(statusName).toLowerCase()
   return (statuses ?? []).find(s => s.name.toLowerCase() === key)
@@ -877,7 +946,11 @@ function properties(ticket, {
       if (s === currentStatus) opt.selected = true
       statusSelect.append(opt)
     }
-    add("Status", marker(ticket.status, statuses), statusSelect)
+    add("Status", propPill({
+      iconNode: marker(ticket.status, statuses),
+      label: currentStatus,
+      select: statusSelect,
+    }))
 
     const prioSelect = el("select", "prop-select")
     prioSelect.setAttribute("aria-label", "Priority")
@@ -889,10 +962,15 @@ function properties(ticket, {
       if (idx === priorityNum) opt.selected = true
       prioSelect.append(opt)
     })
-    add("Priority", prioSelect)
+    add("Priority", propPill({
+      iconNode: priorityIcon(priorityNum),
+      label: PRIORITIES[priorityNum],
+      select: prioSelect,
+      empty: priorityNum === 0,
+    }))
   } else {
     add("Status", marker(ticket.status, statuses), currentStatus)
-    add("Priority", PRIORITIES[priorityNum])
+    add("Priority", priorityIcon(priorityNum), PRIORITIES[priorityNum])
   }
 
   // Assignee property
@@ -925,9 +1003,12 @@ function properties(ticket, {
       opt.selected = true
       assigneeSelect.append(opt)
     }
-    const items = []
-    if (assignedValue) items.push(avatarNode(assignedPerson ?? assignedValue, "sm", people))
-    items.push(assigneeSelect)
+    const items = [propPill({
+      iconNode: assignedValue ? avatarNode(assignedPerson ?? assignedValue, "xs", people) : unassignedIcon(),
+      label: assignedValue || "Unassigned",
+      select: assigneeSelect,
+      empty: !assignedValue,
+    })]
     if (assignedValue) {
       const jump = el("button", "prop-link", "Filter")
       jump.type = "button"
@@ -957,7 +1038,12 @@ function properties(ticket, {
       if (ticket.cycle?.id === c.id) opt.selected = true
       select.append(opt)
     }
-    const items = [select]
+    const items = [propPill({
+      iconNode: cyclePillIcon(ticket.cycle),
+      label: ticket.cycle ? `#${ticket.cycle.number} ${ticket.cycle.name}` : "No cycle",
+      select,
+      empty: !ticket.cycle,
+    })]
     if (ticket.cycle) {
       const jump = el("button", "prop-link", "Filter")
       jump.type = "button"
@@ -986,9 +1072,12 @@ function properties(ticket, {
       if (ticket.folder?.id === f.id) opt.selected = true
       select.append(opt)
     }
-    const items = []
-    if (ticket.folder) items.push(folderIcon(ticket.folder.color))
-    items.push(select)
+    const items = [propPill({
+      iconNode: folderIcon(ticket.folder ? ticket.folder.color : "slate"),
+      label: ticket.folder ? ticket.folder.name : "No folder",
+      select,
+      empty: !ticket.folder,
+    })]
     if (ticket.folder) {
       const jump = el("button", "prop-link", "Filter")
       jump.type = "button"
