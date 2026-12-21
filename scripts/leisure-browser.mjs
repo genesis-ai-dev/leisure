@@ -162,6 +162,11 @@ try {
 
   // Assign AQU-101 to Cycle, Folder and add a custom tag
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
+  const pillOverflow = await detail.locator(".prop-pill-text").evaluateAll(nodes =>
+    nodes.map(n => ({ text: n.textContent, scrollWidth: n.scrollWidth, clientWidth: n.clientWidth }))
+      .filter(r => r.scrollWidth > r.clientWidth),
+  )
+  expect(pillOverflow).toEqual([])
   const emptyCycleBox = await detail.locator("[data-prop-trigger='cycle'] .cycle-dot.is-empty").boundingBox()
   expect(emptyCycleBox.width).toBeLessThanOrEqual(16)
   expect(emptyCycleBox.height).toBeLessThanOrEqual(16)

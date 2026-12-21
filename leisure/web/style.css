@@ -338,11 +338,11 @@ dd code { color: var(--muted) }
 .byline-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap }
 
 /* Detail inline Linear-style property pills & custom popover menus */
-.prop-dropdown { position: relative; display: inline-flex; max-width: min(320px, 100%) }
+.prop-dropdown { position: relative; display: inline-flex; margin-left: -7px; max-width: min(320px, calc(100% + 7px)) }
 .prop-pill {
   position: relative; display: inline-flex; align-items: center; gap: 7px;
   min-height: 28px; max-width: 100%;
-  padding: 3px 8px 3px 7px; margin-left: -7px;
+  padding: 3px 8px 3px 7px;
   border-radius: 7px; border: 1px solid transparent;
   color: var(--ink); font-size: 13px; font-weight: 500;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
@@ -365,7 +365,7 @@ dd code { color: var(--muted) }
 .prop-pill-icon .dot, .prop-option-icon .dot { margin: 0 }
 .prop-pill-icon .cycle-dot, .prop-option-icon .cycle-dot { width: 12px; height: 12px; margin: 0 }
 .prop-pill-text {
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
 }
 .prop-pill-chevron {
   width: 13px; height: 13px; stroke-width: 1.9; color: var(--muted); flex: none;
@@ -378,7 +378,7 @@ dd code { color: var(--muted) }
 .prop-pill[aria-expanded=true] .prop-pill-chevron { transform: rotate(180deg) }
 
 .prop-menu {
-  position: absolute; top: calc(100% + 4px); left: -7px; z-index: 40;
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 40;
   min-width: 215px; max-width: min(300px, 82vw); max-height: 290px; overflow: auto;
   overscroll-behavior: contain; padding: 4px; border-radius: 10px;
   background: white; border: 1px solid #d7deda;
