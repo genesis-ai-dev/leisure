@@ -46,7 +46,7 @@ export function decisions() {
 }
 
 async function browse(db, {
-  query = "", lane = "All tickets", cycleId = "", folderId = "",
+  query = "", lane = "All tickets", cycleId = "", folderId = "", assignee = "",
   tags = [], tagMode = "all", offset = 0,
 }) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
@@ -56,7 +56,7 @@ async function browse(db, {
   const found = mergeIndexRows(linearFound, localFound)
   const org = await loadOrgState(db)
   const { items, ...page } = filterAndPage(found, org, {
-    lane, cycleId, folderId, tags, tagMode, offset,
+    lane, cycleId, folderId, assignee, tags, tagMode, offset,
   })
   delete page.numbers
   const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
@@ -157,7 +157,7 @@ async function input(req) {
   req.setEncoding("utf8")
   for await (const chunk of req) {
     bytes += Buffer.byteLength(chunk)
-    if (bytes > 65536) throw new Error("Request too large")
+    if (bytes > 131072) throw new Error("Request too large")
     body += chunk
   }
   return JSON.parse(body)
@@ -214,7 +214,7 @@ export async function explorer({ dir = home, account = false, request = fetch } 
     res.setHeader("Referrer-Policy", "no-referrer")
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin")
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; " +
-      "style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+      "style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     try {
       if (req.headers.host !== host || (req.headers.origin &&
           req.headers.origin !== "http://" + host)) return reply(403)
@@ -236,7 +236,7 @@ export async function explorer({ dir = home, account = false, request = fetch } 
         await session.clear()
         return reply(200)
       }
-      const orgRoutes = ["/cycles", "/folders", "/tags", "/ticket"]
+      const orgRoutes = ["/cycles", "/folders", "/tags", "/statuses", "/people", "/ticket"]
       if (!["/list", "/brief", ...orgRoutes].includes(req.url)) return reply(404)
       if (orgRoutes.includes(req.url)) {
         if (session) return reply(403, { error: "Read-only account session" })

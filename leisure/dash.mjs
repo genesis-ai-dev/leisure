@@ -2,7 +2,7 @@ import { site } from "./web/site.mjs"
 import { dashboardAuth as identity } from "./deployment.mjs"
 import {
   enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
-  rolloverExpiredCycles, summarizeRow,
+  resolvePerson, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
 import {
   fetchLocalSummariesByUuids, getLocalTicket, localIndexRows, mergeIndexRows, searchLocalIndexRows,
@@ -10,12 +10,12 @@ import {
 
 const assets = new Set(["/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css"])
 const reads = new Set(["/list", "/brief"])
-const writes = new Set(["/cycles", "/folders", "/tags", "/ticket"])
+const writes = new Set(["/cycles", "/folders", "/tags", "/statuses", "/people", "/ticket"])
 const headers = {
   // Keep the zone's automatic analytics script out of the dashboard.
   "Cache-Control": "private, no-store, no-transform",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; " +
-    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "Referrer-Policy": "no-referrer",
   "Cross-Origin-Resource-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
@@ -33,7 +33,7 @@ async function input(request) {
   let size = 0
   for await (const part of request.body ?? []) {
     size += part.byteLength
-    if (size > 65536) return null
+    if (size > 131072) return null
     parts.push(part)
   }
   try {
@@ -58,13 +58,17 @@ function validShape(token) {
 }
 
 async function access(env, token) {
-  if (!validShape(token)) return { status: 401, email: "" }
+  if (!validShape(token)) return { status: 401, email: "", username: "" }
   const me = await auth(env, "me", { headers: { Authorization: "Bearer " + token } })
-  if (!me.ok) return { status: [401, 403].includes(me.status) ? 401 : 503, email: "" }
+  if (!me.ok) return { status: [401, 403].includes(me.status) ? 401 : 503, email: "", username: "" }
   const user = await me.json()
   return user?.id && typeof user.email === "string" && user.email.trim()
-    ? { status: 200, email: user.email.trim() }
-    : { status: 503, email: "" }
+    ? {
+      status: 200,
+      email: user.email.trim(),
+      username: typeof user.username === "string" ? user.username.trim() : "",
+    }
+    : { status: 503, email: "", username: "" }
 }
 
 async function login(request, env, { username, password }) {
@@ -120,7 +124,7 @@ async function brief(db, { id, digest }, links) {
 }
 
 async function list(db, {
-  query = "", lane = "All tickets", cycleId = "", folderId = "",
+  query = "", lane = "All tickets", cycleId = "", folderId = "", assignee = "",
   tags = [], tagMode = "all", offset = 0, digest,
 }) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
@@ -130,8 +134,8 @@ async function list(db, {
   // Read the manifest and matching numbers together. Only the selected page
   // needs title/assignee fields. Exact ticket IDs go directly to the primary key.
   const number = /^AQU-([1-9]\d{0,9})$/i.exec(query.trim())?.[1]
-  const index = "SELECT number,uuid,status,archived,json_extract(payload,'$.labels') AS labels " +
-    "FROM tickets WHERE " + published
+  const index = "SELECT number,uuid,status,archived,json_extract(payload,'$.assignee') AS assignee," +
+    "json_extract(payload,'$.labels') AS labels FROM tickets WHERE " + published
   let lookup
   if (number) {
     lookup = db.prepare(index + " AND number=?").bind(Number(number))
@@ -160,7 +164,7 @@ async function list(db, {
   let page, items
   try {
     ({ items, ...page } = filterAndPage(combined, org, {
-      lane, cycleId, folderId, tags, tagMode, offset,
+      lane, cycleId, folderId, assignee, tags, tagMode, offset,
     }))
     delete page.numbers
   } catch (err) {
@@ -220,13 +224,16 @@ export async function dashboard(request, env, links = {}) {
     const data = await input(request)
     if (!data) return reply(400)
     if (pathname === "/login") return await login(request, env, data)
-    const { status, email } = await access(env, token)
+    const { status, email, username } = await access(env, token)
     if (status !== 200) return reply(status)
     if (writes.has(pathname)) {
       try {
-        const payload = pathname === "/ticket" && data.action === "comment" && !data.author && email
-          ? { ...data, author: email }
-          : data
+        let payload = data
+        if (pathname === "/ticket" && data.action === "comment" && !data.author && (username || email)) {
+          const org = await loadOrgState(env.DB)
+          const matched = resolvePerson(org, email) ?? resolvePerson(org, username)
+          payload = { ...data, author: matched?.username || username || email }
+        }
         return reply(200, await handleOrgAction(env.DB, pathname, payload))
       } catch (err) {
         if (err?.status) return reply(err.status, { error: err.message })

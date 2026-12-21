@@ -101,6 +101,7 @@ export function matches(db, query, limit = -1) {
   const tokens = query.match(/[\p{L}\p{N}]+/gu)
   if (!tokens?.length || tokens.length > 40) throw new Error("Use 1 to 40 search terms")
   return db.prepare(`SELECT t.number,t.uuid,t.status,t.archived,
+      json_extract(t.payload,'$.assignee') AS assignee,
       json_extract(t.payload,'$.labels') AS labels
     FROM search JOIN tickets t
     ON t.number=search.rowid WHERE search MATCH ?
@@ -112,6 +113,7 @@ export function matches(db, query, limit = -1) {
 
 export function indexRows(db) {
   return db.prepare(`SELECT number,uuid,status,archived,
+      json_extract(payload,'$.assignee') AS assignee,
       json_extract(payload,'$.labels') AS labels
     FROM tickets
     WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)

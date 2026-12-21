@@ -91,3 +91,27 @@ CREATE TABLE IF NOT EXISTS local_tickets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_local_tickets_number ON local_tickets(number DESC);
+
+-- Custom workflow statuses (ordered by position). When empty, Leisure uses its
+-- built-in default workflow statuses until the first customization write.
+CREATE TABLE IF NOT EXISTS statuses (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  category TEXT NOT NULL DEFAULT 'todo' CHECK (category IN ('triage','backlog','todo','in_progress','done','canceled')),
+  color TEXT NOT NULL DEFAULT 'slate',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_statuses_position ON statuses(position ASC);
+
+-- Assignable people directory (username-first, optional display name, email, avatar picture).
+CREATE TABLE IF NOT EXISTS people (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  avatar TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT 'pine',
+  created_at TEXT NOT NULL
+);

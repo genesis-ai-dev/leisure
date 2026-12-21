@@ -283,6 +283,94 @@ try {
   await detail.getByRole("button", { name: "Remove tag LinearSync" }).click()
   await expect(detail.locator(".tag-chip", { hasText: "LinearSync" })).toHaveCount(0)
 
+  // People management (username-first + uploaded avatar picture) & inline assignment
+  await page.getByRole("button", { name: "New person" }).click()
+  const personModal = page.locator("#person-dialog")
+  await expect(personModal).toBeVisible()
+  await personModal.getByLabel("Username").fill("mthomas")
+  await personModal.getByLabel("Display name").fill("Matt Thomas")
+  await personModal.getByLabel("Email").fill("matt@example.invalid")
+  const tinyPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  )
+  await personModal.locator("#person-avatar-file").setInputFiles({
+    name: "avatar.png", mimeType: "image/png", buffer: tinyPng,
+  })
+  await expect(personModal.locator("#person-avatar-preview img.avatar-img")).toHaveCount(1)
+  await personModal.getByRole("button", { name: "Add person" }).click()
+  await expect(page.locator("#people-nav")).toContainText("mthomas")
+  await expect(page.locator("#people-nav img.avatar-img")).toHaveCount(1)
+
+  // Status management (create, reorder, rename, delete) via Manage modal
+  await page.getByRole("button", { name: "Manage statuses" }).click()
+  await expect(manageModal).toBeVisible()
+  await manageModal.getByRole("button", { name: "New status" }).click()
+  const statusModal = page.locator("#status-dialog")
+  await expect(statusModal).toBeVisible()
+  await statusModal.getByLabel("Status name").fill("In Review")
+  await statusModal.getByLabel("Category").selectOption("in_progress")
+  await statusModal.getByRole("button", { name: "indigo" }).click()
+  await statusModal.getByRole("button", { name: "Create status" }).click()
+  await expect(manageModal).toContainText("In Review")
+  await expect(page.locator("#sidebar")).toContainText("In Review")
+
+  // Move "In Review" up one position
+  await manageModal.getByRole("button", { name: "Move In Review up" }).click()
+  const inReviewRow = manageModal.locator(".manage-item", { hasText: "In Review" })
+  await inReviewRow.getByRole("button", { name: "Edit" }).click()
+  await statusModal.getByLabel("Status name").fill("Code Review")
+  await statusModal.getByRole("button", { name: "Save changes" }).click()
+  await expect(manageModal).toContainText("Code Review")
+  await expect(page.locator("#sidebar")).toContainText("Code Review")
+  await manageModal.getByRole("button", { name: "Close" }).click()
+
+  // Verify inline dropdown updates and comments save WITHOUT flashing "Loading ticket…" or resetting scroll/details
+  await detail.getByText("Status history").click()
+  await expect(detail.locator("details[data-section='history']")).toHaveAttribute("open", "")
+  await page.evaluate(() => {
+    globalThis.__detailFlashed = false
+    const node = document.getElementById("detail")
+    node.scrollTop = 180
+    globalThis.__observer = new globalThis.MutationObserver(() => {
+      if (node.textContent.includes("Loading ticket")) globalThis.__detailFlashed = true
+    })
+    globalThis.__observer.observe(node, { childList: true, subtree: true, characterData: true })
+  })
+
+  await detail.getByLabel("Assignee").selectOption("mthomas")
+  await expect(detail.getByLabel("Assignee")).toHaveValue("mthomas")
+  await expect(detail.locator("dd img.avatar-img")).toHaveCount(1)
+  await detail.getByLabel("Status").selectOption("Code Review")
+  await expect(detail.getByLabel("Status")).toHaveValue("Code Review")
+  await detail.getByLabel("Add comment").fill("Smooth **no-flash** comment.")
+  await detail.getByRole("button", { name: "Post comment" }).click()
+  await expect(detail.locator(".entry .prose strong", { hasText: "no-flash" })).toBeVisible()
+
+  const flashCheck = await page.evaluate(() => {
+    globalThis.__observer.disconnect()
+    const node = document.getElementById("detail")
+    const hist = node.querySelector("details[data-section='history']")
+    return { flashed: globalThis.__detailFlashed, scrollTop: node.scrollTop, historyOpen: Boolean(hist?.open) }
+  })
+  expect(flashCheck.flashed).toBe(false)
+  expect(flashCheck.scrollTop).toBeGreaterThan(0)
+  expect(flashCheck.historyOpen).toBe(true)
+
+  // Filter by person mthomas in sidebar
+  await page.locator("#people-nav").getByRole("button", { name: /mthomas/ }).click()
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await expect(page.locator("#filter-bar")).toContainText("Assignee: mthomas")
+  await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
+
+  // Clean up custom status via Manage modal
+  await page.getByRole("button", { name: "Manage statuses" }).click()
+  const codeReviewRow = manageModal.locator(".manage-item", { hasText: "Code Review" })
+  await codeReviewRow.getByRole("button", { name: "Delete" }).click()
+  await codeReviewRow.getByRole("button", { name: "Confirm delete" }).click()
+  await expect(manageModal).not.toContainText("Code Review")
+  await manageModal.getByRole("button", { name: "Close" }).click()
+
   await page.setViewportSize({ width: 375, height: 740 })
   await page.locator("#list button").first().click()
   await expect(detail.getByRole("heading")).toBeVisible()

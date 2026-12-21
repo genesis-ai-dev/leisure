@@ -92,7 +92,7 @@
       </div>
       <div class="field-grid">
         <label>Assignee
-          <input id="ticket-assignee" maxlength="100" placeholder="Optional" autocomplete="off">
+          <input id="ticket-assignee" list="people-suggestions" maxlength="100" placeholder="Username (optional)" autocomplete="off">
         </label>
         <label>Project
           <input id="ticket-project" maxlength="100" placeholder="Optional" autocomplete="off">
@@ -196,19 +196,88 @@
       </div>
     </form>
   </dialog>
+  <dialog id="status-dialog" class="org-dialog" aria-labelledby="status-dialog-title">
+    <form id="status-form">
+      <h2 id="status-dialog-title">New status</h2>
+      <input id="status-id" type="hidden">
+      <label>Status name
+        <input id="status-name" required maxlength="48" placeholder="e.g. In Review" autocomplete="off">
+      </label>
+      <label>Category
+        <select id="status-category">
+          <option value="triage">Triage</option>
+          <option value="backlog">Backlog</option>
+          <option value="todo" selected>Todo</option>
+          <option value="in_progress">In Progress</option>
+          <option value="done">Done</option>
+          <option value="canceled">Canceled</option>
+        </select>
+      </label>
+      <fieldset class="swatches">
+        <legend>Color</legend>
+        <div id="status-colors" class="swatch-row"></div>
+      </fieldset>
+      <p id="status-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="status-save" type="submit">Create status</button>
+        <button id="status-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="person-dialog" class="org-dialog" aria-labelledby="person-dialog-title">
+    <form id="person-form">
+      <h2 id="person-dialog-title">New person</h2>
+      <input id="person-id" type="hidden">
+      <div class="avatar-editor">
+        <div id="person-avatar-preview" class="avatar-preview"></div>
+        <div class="avatar-controls">
+          <label class="mini-btn avatar-upload-btn">
+            Upload photo
+            <input id="person-avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          </label>
+          <button id="person-avatar-clear" type="button" class="mini-btn" hidden>Remove</button>
+        </div>
+      </div>
+      <label>Username
+        <input id="person-username" required maxlength="48" placeholder="e.g. matt" autocomplete="off">
+      </label>
+      <div class="field-grid">
+        <label>Display name
+          <input id="person-display-name" maxlength="80" placeholder="Optional" autocomplete="off">
+        </label>
+        <label>Email
+          <input id="person-email" type="email" maxlength="120" placeholder="Optional" autocomplete="off">
+        </label>
+      </div>
+      <label>Avatar image URL
+        <input id="person-avatar-url" type="url" maxlength="2048" placeholder="Optional https://… or upload photo above" autocomplete="off">
+      </label>
+      <fieldset class="swatches">
+        <legend>Fallback color</legend>
+        <div id="person-colors" class="swatch-row"></div>
+      </fieldset>
+      <p id="person-error" class="form-error" role="status"></p>
+      <div class="dialog-actions">
+        <button id="person-save" type="submit">Add person</button>
+        <button id="person-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="manage-dialog" class="org-dialog manage-dialog" aria-labelledby="manage-dialog-title">
     <div class="manage-head">
       <h2 id="manage-dialog-title">Manage organization</h2>
       <button id="manage-close" type="button" class="icon-close" aria-label="Close">×</button>
     </div>
     <div class="manage-tabs" role="tablist" aria-label="Organization sections">
+      <button id="tab-statuses" type="button" role="tab" data-manage-tab="statuses" aria-selected="false">Statuses</button>
+      <button id="tab-people" type="button" role="tab" data-manage-tab="people" aria-selected="false">People</button>
       <button id="tab-cycles" type="button" role="tab" data-manage-tab="cycles" aria-selected="true">Cycles</button>
       <button id="tab-folders" type="button" role="tab" data-manage-tab="folders" aria-selected="false">Folders</button>
       <button id="tab-tags" type="button" role="tab" data-manage-tab="tags" aria-selected="false">Tags</button>
     </div>
     <div class="manage-toolbar">
-      <input id="manage-filter" type="search" class="manage-filter" placeholder="Filter tags…"
-        aria-label="Filter tags" autocomplete="off" spellcheck="false" hidden>
+      <input id="manage-filter" type="search" class="manage-filter" placeholder="Filter…"
+        aria-label="Filter items" autocomplete="off" spellcheck="false" hidden>
       <button id="manage-new" type="button" class="primary-btn">New cycle</button>
     </div>
     <p id="manage-hint" class="dialog-note manage-hint" hidden></p>
@@ -216,11 +285,28 @@
     <div id="manage-list" class="manage-list" role="tabpanel"></div>
   </dialog>
   <datalist id="tag-suggestions"></datalist>
+  <datalist id="people-suggestions"></datalist>
   <main id="workspace">
     <div class="rail">
       <div class="rail-scroll">
-        <div class="team">Tickets</div>
+        <div class="section-head rail-top-head">
+          <span class="team">Tickets</span>
+          <span class="section-actions">
+            <button id="manage-statuses" class="manage-btn" data-open-manage="statuses" title="Manage statuses" aria-label="Manage statuses" hidden>Manage</button>
+            <button id="new-status" class="add-btn" title="New status" aria-label="New status" hidden>+</button>
+          </span>
+        </div>
         <nav id="sidebar" aria-label="Ticket views"></nav>
+        <section class="org-section" aria-labelledby="people-heading">
+          <div class="section-head">
+            <span id="people-heading" class="team">People</span>
+            <span class="section-actions">
+              <button id="manage-people" class="manage-btn" data-open-manage="people" title="Manage people" aria-label="Manage people" hidden>Manage</button>
+              <button id="new-person" class="add-btn" title="New person" aria-label="New person" hidden>+</button>
+            </span>
+          </div>
+          <nav id="people-nav" class="org-list" aria-label="People"></nav>
+        </section>
         <section class="org-section" aria-labelledby="cycles-heading">
           <div class="section-head">
             <span id="cycles-heading" class="team">Cycles</span>

@@ -2,11 +2,30 @@ import { decisionsBase, project, linearBase } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
-export const STATUSES = [
-  "Triage", "Backlog", "Todo", "Dispatched", "Fixed", "Ready for QA",
-  "Awaiting Deployment", "Deployed", "Done", "Canceled", "Duplicate",
+export const DEFAULT_STATUSES = [
+  { id: "default-triage", name: "Triage", category: "triage", color: "slate", position: 0 },
+  { id: "default-backlog", name: "Backlog", category: "backlog", color: "slate", position: 1 },
+  { id: "default-todo", name: "Todo", category: "todo", color: "slate", position: 2 },
+  { id: "default-dispatched", name: "Dispatched", category: "in_progress", color: "amber", position: 3 },
+  { id: "default-fixed", name: "Fixed", category: "in_progress", color: "plum", position: 4 },
+  { id: "default-ready-for-qa", name: "Ready for QA", category: "in_progress", color: "plum", position: 5 },
+  { id: "default-awaiting-deployment", name: "Awaiting Deployment", category: "in_progress", color: "teal", position: 6 },
+  { id: "default-deployed", name: "Deployed", category: "done", color: "pine", position: 7 },
+  { id: "default-done", name: "Done", category: "done", color: "pine", position: 8 },
+  { id: "default-canceled", name: "Canceled", category: "canceled", color: "slate", position: 9 },
+  { id: "default-duplicate", name: "Duplicate", category: "canceled", color: "slate", position: 10 },
 ]
+export const STATUSES = DEFAULT_STATUSES.map(s => s.name)
+export const STATUS_CATEGORY_LABELS = {
+  triage: "Triage",
+  backlog: "Backlog",
+  todo: "Todo",
+  in_progress: "In Progress",
+  done: "Done",
+  canceled: "Canceled",
+}
 export const PRIORITIES = ["None", "Urgent", "High", "Medium", "Low"]
+const SAFE_DATA_AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
 
 export function priorityValue(raw) {
   if (raw == null || raw === "") return 0
@@ -58,22 +77,94 @@ function folderIcon(color) {
     "folder-icon " + colorClass(color))
 }
 
-function marker(status) {
-  switch (name(status)) {
-    case "All tickets": return icon("M3 5h14v12H3zM6 2h8M6 9h8M6 13h5")
-    case "Archived": return icon("M2 3h16v4H2zM4 7v10h12V7M8 10h4")
-    case "Triage": return icon("M3 12 6 4h8l3 8v4H3zm0 0h5l1 2h2l1-2h5")
-    case "Backlog": return el("span", "dot backlog")
-    case "Dispatched": return el("span", "dot underway")
-    case "Fixed":
-    case "Ready for QA": return el("span", "dot review")
-    case "Awaiting Deployment": return el("span", "dot waiting")
-    case "Deployed":
-    case "Done": return el("span", "dot done")
-    case "Canceled":
-    case "Duplicate": return icon("M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m5-2 4 4m0-4-4 4")
-    default: return el("span", "dot")
+function findStatusMeta(statusName, statuses = []) {
+  const key = name(statusName).toLowerCase()
+  return (statuses ?? []).find(s => s.name.toLowerCase() === key)
+    ?? DEFAULT_STATUSES.find(s => s.name.toLowerCase() === key)
+    ?? null
+}
+
+function marker(status, statuses = []) {
+  const label = name(status)
+  if (label === "All tickets") return icon("M3 5h14v12H3zM6 2h8M6 9h8M6 13h5")
+  if (label === "Archived") return icon("M2 3h16v4H2zM4 7v10h12V7M8 10h4")
+  const meta = findStatusMeta(label, statuses)
+  const cls = colorClass(meta?.color ?? "slate")
+  switch (meta?.category) {
+    case "triage": return icon("M3 12 6 4h8l3 8v4H3zm0 0h5l1 2h2l1-2h5", "status-icon " + cls)
+    case "backlog": return el("span", "dot backlog " + cls)
+    case "in_progress": return el("span", "dot in-progress " + cls)
+    case "done": return el("span", "dot done " + cls)
+    case "canceled": return icon("M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m5-2 4 4m0-4-4 4", "status-icon " + cls)
+    case "todo":
+    default: return el("span", "dot " + cls)
   }
+}
+
+export function findPerson(people = [], ref) {
+  if (!ref) return null
+  if (typeof ref === "object" && ref.username) return ref
+  const raw = name(ref).trim()
+  if (!raw) return null
+  const stripped = raw.startsWith("@") && raw.length > 1 ? raw.slice(1).trim() : raw
+  const key = stripped.toLowerCase()
+  const rawKey = raw.toLowerCase()
+  return (people ?? []).find(p =>
+    p.username?.toLowerCase() === key ||
+    (p.email && p.email.toLowerCase() === rawKey) ||
+    (p.displayName && p.displayName.toLowerCase() === rawKey),
+  ) ?? null
+}
+
+function safeAvatarUrl(raw) {
+  if (typeof raw !== "string") return ""
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  if (SAFE_DATA_AVATAR_RE.test(trimmed)) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) return parsed.href
+  } catch { /* ignore */ }
+  return ""
+}
+
+function initialsOf(label) {
+  const clean = String(label ?? "").replace(/^@+/u, "").trim()
+  if (!clean) return "?"
+  const parts = clean.split(/[\s._-]+/u).filter(Boolean)
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
+  return clean.slice(0, 2).toUpperCase()
+}
+
+export function avatarNode(personOrRef, size = "sm", people = []) {
+  const resolved = typeof personOrRef === "object" && personOrRef !== null
+    ? personOrRef
+    : findPerson(people, personOrRef)
+  const label = resolved?.username || resolved?.displayName || name(personOrRef)
+  const initials = initialsOf(label)
+  const color = resolved?.color || "slate"
+  const src = safeAvatarUrl(resolved?.avatar)
+  const wrap = el("span", `avatar avatar-${size} ${colorClass(color)}`)
+  wrap.setAttribute("aria-hidden", "true")
+  if (src) {
+    const fallback = el("span", "avatar-fallback", initials)
+    const img = document.createElement("img")
+    img.className = "avatar-img"
+    img.src = src
+    img.alt = ""
+    img.loading = "lazy"
+    img.onerror = () => img.remove()
+    wrap.append(fallback, img)
+  } else {
+    wrap.textContent = initials
+  }
+  return wrap
+}
+
+export function renderAvatarPreview(containerId, person) {
+  const box = document.getElementById(containerId)
+  if (!box) return
+  box.replaceChildren(avatarNode(person, "lg"))
 }
 
 const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
@@ -96,15 +187,47 @@ function formatRange(startsAt, endsAt) {
   return `${utcDay.format(start)} – ${utcDay.format(end)}`
 }
 
-export function renderLanes(lanes, active) {
+export function renderLanes(lanes, active, statuses = []) {
   const buttons = lanes.map(({ name, count }) => {
     const button = el("button", "lane")
     button.dataset.lane = name
     button.setAttribute("aria-pressed", String(name === active))
-    button.append(marker(name), el("span", "lane-name", name), el("span", "total", count))
+    button.append(marker(name, statuses), el("span", "lane-name", name), el("span", "total", count))
     return button
   })
   document.getElementById("sidebar").replaceChildren(...buttons)
+}
+
+export function renderPeople(people, activeAssignee) {
+  const nav = document.getElementById("people-nav")
+  const datalist = document.getElementById("people-suggestions")
+  if (datalist) {
+    datalist.replaceChildren(...people.map(person => {
+      const option = document.createElement("option")
+      option.value = person.username
+      if (person.displayName) option.label = `${person.username} (${person.displayName})`
+      return option
+    }))
+  }
+  if (!nav) return
+  if (!people.length) {
+    nav.replaceChildren(el("p", "org-empty", "No people yet"))
+    return
+  }
+  const activeKey = String(activeAssignee ?? "").replace(/^@+/u, "").trim().toLowerCase()
+  const items = people.map(person => {
+    const button = el("button", "lane")
+    button.dataset.person = person.username
+    button.setAttribute("aria-pressed", String(person.username.toLowerCase() === activeKey))
+    button.title = [person.username, person.displayName, person.email].filter(Boolean).join(" · ")
+    button.append(
+      avatarNode(person, "xs"),
+      el("span", "lane-name", person.username),
+      el("span", "total", person.count ?? 0),
+    )
+    return button
+  })
+  nav.replaceChildren(...items)
 }
 
 export function renderCycles(cycles, activeCycleId) {
@@ -176,15 +299,38 @@ function tagSourceLabel(tag) {
   return "Custom"
 }
 
-export function renderContextBar({ cycle, folder, tag, editable, cycleCount }) {
+export function renderContextBar({ cycle, folder, tag, person, editable, cycleCount }) {
   const bar = document.getElementById("context-bar")
-  if (!cycle && !folder && !tag) {
+  if (!cycle && !folder && !tag && !person) {
     bar.hidden = true
     bar.replaceChildren()
     return
   }
   bar.hidden = false
   const parts = []
+  if (person) {
+    const top = el("div", "context-top")
+    top.append(avatarNode(person, "md"), el("strong", "", person.username))
+    if (person.displayName) top.append(el("span", "context-dates", person.displayName))
+    if (person.email) top.append(el("span", "context-dates", person.email))
+    top.append(el("span", "context-dates", ticketCountLabel(person.count ?? 0)))
+    if (editable) {
+      const actions = el("div", "context-actions")
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.type = "button"
+      if (person.id) editBtn.dataset.editPersonId = person.id
+      else editBtn.dataset.editPersonName = person.username
+      actions.append(editBtn)
+      if (person.id) {
+        const delBtn = el("button", "mini-btn danger", "Delete")
+        delBtn.type = "button"
+        delBtn.dataset.deletePerson = person.id
+        actions.append(delBtn)
+      }
+      top.append(actions)
+    }
+    parts.push(top)
+  }
   if (cycle) {
     const top = el("div", "context-top")
     top.append(
@@ -263,14 +409,19 @@ export function renderContextBar({ cycle, folder, tag, editable, cycleCount }) {
   bar.replaceChildren(...parts)
 }
 
-export function renderManagePanel({ tab, cycles, folders, tags, filter = "", confirmKey = "" }) {
+export function renderManagePanel({
+  tab, statuses = [], people = [], cycles = [], folders = [], tags = [], filter = "", confirmKey = "",
+}) {
   const tabLabels = [
+    ["tab-statuses", "statuses", `Statuses (${statuses.length})`],
+    ["tab-people", "people", `People (${people.length})`],
     ["tab-cycles", "cycles", `Cycles (${cycles.length})`],
     ["tab-folders", "folders", `Folders (${folders.length})`],
     ["tab-tags", "tags", `Tags (${tags.length})`],
   ]
   for (const [id, key, text] of tabLabels) {
     const btn = document.getElementById(id)
+    if (!btn) continue
     btn.textContent = text
     btn.setAttribute("aria-selected", String(tab === key))
   }
@@ -280,7 +431,128 @@ export function renderManagePanel({ tab, cycles, folders, tags, filter = "", con
   const hint = document.getElementById("manage-hint")
   const list = document.getElementById("manage-list")
 
-  filterInput.hidden = tab !== "tags"
+  filterInput.hidden = tab !== "tags" && tab !== "people"
+  if (tab === "people") {
+    filterInput.placeholder = "Filter people…"
+    filterInput.setAttribute("aria-label", "Filter people")
+  } else {
+    filterInput.placeholder = "Filter tags…"
+    filterInput.setAttribute("aria-label", "Filter tags")
+  }
+
+  if (tab === "statuses") {
+    newBtn.textContent = "New status"
+    newBtn.dataset.manageNew = "status"
+    hint.textContent = "Add, rename, recolor, reorder, or remove workflow statuses. Category controls cycle progress and rollover."
+    hint.hidden = false
+    if (!statuses.length) {
+      list.replaceChildren(el("p", "manage-empty", "No statuses configured."))
+      return
+    }
+    const items = statuses.map((status, idx) => {
+      const row = el("div", "manage-item")
+      const main = el("div", "manage-item-main")
+      const titleRow = el("div", "manage-item-title")
+      titleRow.append(
+        marker(status.name, statuses),
+        el("strong", "", status.name),
+        el("span", "source-badge", STATUS_CATEGORY_LABELS[status.category] || status.category),
+        el("span", "manage-item-count", ticketCountLabel(status.count ?? 0)),
+      )
+      main.append(titleRow)
+
+      const actions = el("div", "manage-item-actions")
+      const upBtn = el("button", "mini-btn order-btn", "↑")
+      upBtn.type = "button"
+      upBtn.title = "Move up"
+      upBtn.setAttribute("aria-label", `Move ${status.name} up`)
+      upBtn.dataset.moveStatusUp = status.id
+      upBtn.disabled = idx === 0
+      const downBtn = el("button", "mini-btn order-btn", "↓")
+      downBtn.type = "button"
+      downBtn.title = "Move down"
+      downBtn.setAttribute("aria-label", `Move ${status.name} down`)
+      downBtn.dataset.moveStatusDown = status.id
+      downBtn.disabled = idx === statuses.length - 1
+      const filterBtn = el("button", "mini-btn", "View")
+      filterBtn.type = "button"
+      filterBtn.dataset.manageFilterStatus = status.name
+      const editBtn = el("button", "mini-btn", "Edit")
+      editBtn.type = "button"
+      editBtn.dataset.editStatus = status.id
+      const key = "status:" + status.id
+      const confirming = confirmKey === key
+      const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+        confirming ? "Confirm delete" : "Delete")
+      delBtn.type = "button"
+      delBtn.dataset.manageDeleteStatus = status.id
+      delBtn.disabled = statuses.length <= 1
+      actions.append(upBtn, downBtn, filterBtn, editBtn, delBtn)
+
+      row.append(main, actions)
+      return row
+    })
+    list.replaceChildren(...items)
+    return
+  }
+
+  if (tab === "people") {
+    newBtn.textContent = "New person"
+    newBtn.dataset.manageNew = "person"
+    hint.textContent = "Add teammates with a username and optional avatar picture so you can assign tickets cleanly."
+    hint.hidden = false
+    const needle = filter.trim().toLowerCase()
+    const visible = needle
+      ? people.filter(p =>
+        p.username.toLowerCase().includes(needle) ||
+        (p.displayName && p.displayName.toLowerCase().includes(needle)) ||
+        (p.email && p.email.toLowerCase().includes(needle)))
+      : people
+    if (!visible.length) {
+      list.replaceChildren(el("p", "manage-empty",
+        people.length ? "No people match your filter." : "No people yet. Add someone to start assigning tickets."))
+      return
+    }
+    const items = visible.map(person => {
+      const row = el("div", "manage-item")
+      const main = el("div", "manage-item-main")
+      const titleRow = el("div", "manage-item-title")
+      titleRow.append(
+        avatarNode(person, "md"),
+        el("strong", "", person.username),
+        ...(person.defined ? [] : [el("span", "source-badge", "Unlisted")]),
+        el("span", "manage-item-count", ticketCountLabel(person.count ?? 0)),
+      )
+      main.append(titleRow)
+      const metaParts = [person.displayName, person.email].filter(Boolean)
+      if (metaParts.length) main.append(el("div", "manage-item-meta", metaParts.join(" · ")))
+
+      const actions = el("div", "manage-item-actions")
+      const filterBtn = el("button", "mini-btn", "Filter")
+      filterBtn.type = "button"
+      filterBtn.dataset.manageFilterPerson = person.username
+      const editBtn = el("button", "mini-btn", person.defined ? "Edit" : "Set up")
+      editBtn.type = "button"
+      if (person.id) editBtn.dataset.editPersonId = person.id
+      else editBtn.dataset.editPersonName = person.username
+      actions.append(filterBtn, editBtn)
+
+      if (person.id) {
+        const key = "person:" + person.id
+        const confirming = confirmKey === key
+        const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+          confirming ? "Confirm delete" : "Delete")
+        delBtn.type = "button"
+        delBtn.dataset.manageDeletePerson = person.id
+        actions.append(delBtn)
+      }
+
+      row.append(main, actions)
+      return row
+    })
+    list.replaceChildren(...items)
+    return
+  }
   if (tab === "cycles") {
     newBtn.textContent = "New cycle"
     newBtn.dataset.manageNew = "cycle"
@@ -433,15 +705,23 @@ export function renderManagePanel({ tab, cycles, folders, tags, filter = "", con
   list.replaceChildren(...items)
 }
 
-export function renderFilterBar({ cycle, folder, cycleId, folderId, selectedTags, tagMode }) {
+export function renderFilterBar({
+  cycle, folder, cycleId, folderId, assignee = "", person = null, selectedTags, tagMode,
+}) {
   const bar = document.getElementById("filter-bar")
-  const hasFilters = !!(cycleId || folderId || selectedTags.length)
+  const hasFilters = !!(cycleId || folderId || assignee || selectedTags.length)
   bar.hidden = !hasFilters
   if (!hasFilters) {
     bar.replaceChildren()
     return
   }
   const nodes = []
+  if (assignee) {
+    const label = assignee === "none" ? "Unassigned" : (person?.username || assignee)
+    const chip = el("button", "filter-chip", `Assignee: ${label} ×`)
+    chip.dataset.clearAssignee = "true"
+    nodes.push(chip)
+  }
   if (cycleId) {
     const chip = el("button", "filter-chip", `Cycle: ${cycle ? cycle.name : "None"} ×`)
     chip.dataset.clearCycle = "true"
@@ -481,7 +761,7 @@ export function renderSwatches(containerId, selected) {
   }))
 }
 
-export function renderList(rows, selected) {
+export function renderList(rows, selected, { statuses = [], people = [] } = {}) {
   const list = document.getElementById("list")
   if (!rows.length) {
     list.replaceChildren(el("p", "empty", "No tickets match this view."))
@@ -492,12 +772,19 @@ export function renderList(rows, selected) {
     button.dataset.id = row.id
     if (row.id === selected) button.setAttribute("aria-current", "true")
     const header = el("span", "row")
-    header.append(marker(row.status), el("span", "number", row.id))
+    header.append(marker(row.status, statuses), el("span", "number", row.id))
     if (row.source === "leisure") header.append(el("span", "local-badge", "Leisure"))
     if (row.archivedAt) header.append(el("span", "archived", "Archived"))
     header.append(date(row.updatedAt, true))
     const info = el("span", "row meta")
-    info.append(el("span", "", row.status), el("span", "owner", name(row.assignee) || "Unassigned"))
+    const assignedPerson = row.assigneePerson ?? findPerson(people, row.assignee)
+    const ownerLabel = assignedPerson?.username || name(row.assignee) || "Unassigned"
+    const ownerPill = el("span", "owner-pill")
+    if (assignedPerson || name(row.assignee)) {
+      ownerPill.append(avatarNode(assignedPerson ?? row.assignee, "xs", people))
+    }
+    ownerPill.append(el("span", "lane-name", ownerLabel))
+    info.append(el("span", "", row.status), ownerPill)
     button.append(header, el("span", "subject", row.title), info)
 
     const badges = []
@@ -564,7 +851,9 @@ function attachment(item) {
   return el("div", "entry", item.title || item.url)
 }
 
-function properties(ticket, { cycles = [], folders = [], editable = false } = {}) {
+function properties(ticket, {
+  statuses = [], people = [], cycles = [], folders = [], editable = false,
+} = {}) {
   const props = el("dl")
   function add(label, ...contents) {
     const value = el("dd")
@@ -572,18 +861,23 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
     props.append(el("dt", "", label), value)
   }
   const priorityNum = priorityValue(ticket.priority)
+  const statusList = statuses.length ? statuses.map(s => s.name) : STATUSES
+  const currentStatus = name(ticket.status)
+  const statusOptions = statusList.includes(currentStatus) || !currentStatus
+    ? statusList : [currentStatus, ...statusList]
+
   if (editable) {
     const statusSelect = el("select", "prop-select")
     statusSelect.setAttribute("aria-label", "Status")
     statusSelect.dataset.setStatus = ticket.id
-    for (const s of STATUSES) {
+    for (const s of statusOptions) {
       const opt = document.createElement("option")
       opt.value = s
       opt.textContent = s
-      if (s === name(ticket.status)) opt.selected = true
+      if (s === currentStatus) opt.selected = true
       statusSelect.append(opt)
     }
-    add("Status", marker(ticket.status), statusSelect)
+    add("Status", marker(ticket.status, statuses), statusSelect)
 
     const prioSelect = el("select", "prop-select")
     prioSelect.setAttribute("aria-label", "Priority")
@@ -597,10 +891,55 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
     })
     add("Priority", prioSelect)
   } else {
-    add("Status", marker(ticket.status), name(ticket.status))
+    add("Status", marker(ticket.status, statuses), currentStatus)
     add("Priority", PRIORITIES[priorityNum])
   }
-  add("Assignee", name(ticket.assignee) || "Unassigned")
+
+  // Assignee property
+  const assignedPerson = ticket.assigneePerson ?? findPerson(people, ticket.assignee)
+  const assignedRaw = name(ticket.assignee).trim()
+  const assignedValue = assignedPerson?.username || assignedRaw
+  if (editable) {
+    const assigneeSelect = el("select", "prop-select")
+    assigneeSelect.setAttribute("aria-label", "Assignee")
+    assigneeSelect.dataset.setAssignee = ticket.id
+    const noneOpt = document.createElement("option")
+    noneOpt.value = ""
+    noneOpt.textContent = "Unassigned"
+    assigneeSelect.append(noneOpt)
+    const seen = new Set()
+    for (const p of people) {
+      const key = p.username.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      const opt = document.createElement("option")
+      opt.value = p.username
+      opt.textContent = p.displayName ? `${p.username} (${p.displayName})` : p.username
+      if (assignedValue && assignedValue.toLowerCase() === key) opt.selected = true
+      assigneeSelect.append(opt)
+    }
+    if (assignedValue && !seen.has(assignedValue.toLowerCase())) {
+      const opt = document.createElement("option")
+      opt.value = assignedValue
+      opt.textContent = assignedValue
+      opt.selected = true
+      assigneeSelect.append(opt)
+    }
+    const items = []
+    if (assignedValue) items.push(avatarNode(assignedPerson ?? assignedValue, "sm", people))
+    items.push(assigneeSelect)
+    if (assignedValue) {
+      const jump = el("button", "prop-link", "Filter")
+      jump.type = "button"
+      jump.dataset.person = assignedValue
+      items.push(jump)
+    }
+    add("Assignee", ...items)
+  } else if (assignedValue) {
+    add("Assignee", avatarNode(assignedPerson ?? assignedValue, "sm", people), el("span", "", assignedValue))
+  } else {
+    add("Assignee", "Unassigned")
+  }
 
   // Cycle property
   if (editable) {
@@ -726,24 +1065,63 @@ function prose(className, text, emptyText = "") {
   return box
 }
 
-function discussion(comment) {
+function discussion(comment, people = []) {
   const post = el("div", "entry")
   const line = el("div", "row")
-  line.append(el("strong", "", name(comment.author) || "Unknown author"), date(comment.createdAt))
+  const authorRaw = name(comment.author) || "Unknown author"
+  const authorPerson = findPerson(people, authorRaw)
+  const authorWrap = el("span", "comment-author")
+  authorWrap.append(
+    avatarNode(authorPerson ?? authorRaw, "sm", people),
+    el("strong", "", authorPerson ? authorPerson.username : authorRaw),
+  )
+  line.append(authorWrap, date(comment.createdAt))
   post.append(line, prose("prose", comment.body))
   return post
 }
 
-function history(entry) {
+function history(entry, statuses = []) {
   const line = el("div", "row entry")
-  line.append(marker(entry.state), el("strong", "", entry.state), date(entry.startedAt))
+  line.append(marker(entry.state, statuses), el("strong", "", entry.state), date(entry.startedAt))
   if (entry.endedAt) line.append("–", date(entry.endedAt))
   return line
 }
 
+function captureDetailState(detail, { clearCommentDraft = false, clearTagDraft = false } = {}) {
+  const openSections = new Map()
+  for (const node of detail.querySelectorAll("details[data-section]")) {
+    openSections.set(node.dataset.section, node.open)
+  }
+  const commentBox = detail.querySelector("[data-add-comment-form] textarea")
+  const tagBox = detail.querySelector("[data-add-tag-form] input")
+  let focusKey = null
+  const active = document.activeElement
+  if (active && detail.contains(active)) {
+    if (active.dataset?.setStatus) focusKey = { sel: "[data-set-status]" }
+    else if (active.dataset?.setPriority) focusKey = { sel: "[data-set-priority]" }
+    else if (active.dataset?.setAssignee) focusKey = { sel: "[data-set-assignee]" }
+    else if (active.dataset?.assignCycle) focusKey = { sel: "[data-assign-cycle]" }
+    else if (active.dataset?.assignFolder) focusKey = { sel: "[data-assign-folder]" }
+    else if (active === commentBox) {
+      focusKey = { sel: "[data-add-comment-form] textarea", start: active.selectionStart, end: active.selectionEnd }
+    } else if (active === tagBox) {
+      focusKey = { sel: "[data-add-tag-form] input", start: active.selectionStart, end: active.selectionEnd }
+    }
+  }
+  return {
+    scrollTop: detail.scrollTop,
+    openSections,
+    commentDraft: clearCommentDraft ? "" : (commentBox?.value ?? ""),
+    tagDraft: clearTagDraft ? "" : (tagBox?.value ?? ""),
+    focusKey,
+  }
+}
+
 export function renderDetail(ticket, context = {}) {
   const detail = document.getElementById("detail")
-  detail.scrollTop = 0
+  const preserve = Boolean(context.preserveState && ticket)
+  const snapshotState = preserve ? captureDetailState(detail, context) : null
+  if (!preserve) detail.scrollTop = 0
   if (!ticket) {
     const welcome = el("div", "welcome")
     welcome.append(
@@ -754,6 +1132,8 @@ export function renderDetail(ticket, context = {}) {
     detail.replaceChildren(welcome)
     return
   }
+  const statuses = context.statuses ?? []
+  const people = context.people ?? []
   const paper = el("div", "paper")
   const isLocal = ticket.source === "leisure"
   const header = el("div", "row byline")
@@ -786,10 +1166,12 @@ export function renderDetail(ticket, context = {}) {
   paper.append(header, el("h2", "", ticket.title), properties(ticket, context),
     prose("prose description", ticket.description, "No description."))
 
-  function section(title, rows, render, open = false) {
+  function section(sectionKey, title, rows, render, defaultOpen = false) {
     if (!rows?.length) return
     const fold = el("details")
-    fold.open = open
+    fold.dataset.section = sectionKey
+    fold.open = snapshotState?.openSections.has(sectionKey)
+      ? snapshotState.openSections.get(sectionKey) : defaultOpen
     const summary = el("summary", "", title)
     summary.append(el("span", "total", rows.length))
     fold.append(summary, ...rows.map(render))
@@ -798,22 +1180,24 @@ export function renderDetail(ticket, context = {}) {
   for (const [key, label] of [
     ["blockedBy", "Blocked by"], ["blocks", "Blocks"], ["relatedTo", "Related tickets"],
   ]) {
-    section(label, ticket.relations?.[key], item => ticketLink(item.id, item.title), true)
+    section(key, label, ticket.relations?.[key], item => ticketLink(item.id, item.title), true)
   }
-  section("Decisions", ticket.decisions, decision, true)
-  section("Attachments", ticket.attachments, attachment)
-  section("Documents", ticket.documents, item => {
+  section("decisions", "Decisions", ticket.decisions, decision, true)
+  section("attachments", "Attachments", ticket.attachments, attachment)
+  section("documents", "Documents", ticket.documents, item => {
     const entry = el("div", "entry")
     entry.append(el("strong", "", item.title), prose("prose", item.content))
     return entry
   })
   if (context.editable) {
     const fold = el("details")
-    fold.open = true
+    fold.dataset.section = "comments"
+    fold.open = snapshotState?.openSections.has("comments")
+      ? snapshotState.openSections.get("comments") : true
     const comments = ticket.comments ?? []
     const summary = el("summary", "", "Comments")
     summary.append(el("span", "total", comments.length))
-    fold.append(summary, ...comments.map(discussion))
+    fold.append(summary, ...comments.map(c => discussion(c, people)))
     const form = el("form", "comment-form")
     form.dataset.addCommentForm = ticket.id
     const textarea = el("textarea", "comment-input")
@@ -821,14 +1205,33 @@ export function renderDetail(ticket, context = {}) {
     textarea.maxLength = 16000
     textarea.placeholder = "Add a comment in Markdown…"
     textarea.setAttribute("aria-label", "Add comment")
+    if (snapshotState?.commentDraft) textarea.value = snapshotState.commentDraft
     const submit = el("button", "mini-btn comment-submit", "Post comment")
     submit.type = "submit"
     form.append(textarea, submit)
     fold.append(form)
     paper.append(fold)
   } else {
-    section("Comments", ticket.comments, discussion, true)
+    section("comments", "Comments", ticket.comments, c => discussion(c, people), true)
   }
-  section("Status history", ticket.stateHistory, history)
+  section("history", "Status history", ticket.stateHistory, entry => history(entry, statuses))
   detail.replaceChildren(paper)
+  if (snapshotState) {
+    if (snapshotState.tagDraft) {
+      const tagInput = detail.querySelector("[data-add-tag-form] input")
+      if (tagInput) tagInput.value = snapshotState.tagDraft
+    }
+    detail.scrollTop = snapshotState.scrollTop
+    if (snapshotState.focusKey) {
+      const target = detail.querySelector(snapshotState.focusKey.sel)
+      if (target) {
+        target.focus({ preventScroll: true })
+        if (typeof snapshotState.focusKey.start === "number" && typeof target.setSelectionRange === "function") {
+          try {
+            target.setSelectionRange(snapshotState.focusKey.start, snapshotState.focusKey.end)
+          } catch { /* ignore */ }
+        }
+      }
+    }
+  }
 }

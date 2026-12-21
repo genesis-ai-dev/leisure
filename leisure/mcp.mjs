@@ -7,13 +7,13 @@ import { pathToFileURL } from "node:url"
 import { home, openLedger } from "./local.mjs"
 import {
   enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
-  loadOrgState, rolloverExpiredCycles,
+  listStatuses, loadOrgState, resolvePerson, rolloverExpiredCycles,
 } from "./organize.mjs"
 import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
 import {
   addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
   fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
-  STATUSES, updateLocalTicket,
+  updateLocalTicket,
 } from "./tickets.mjs"
 
 const SERVER_INFO = { name: "leisure", version: "1.0.0" }
@@ -152,8 +152,49 @@ export const TOOLS = [
   },
   {
     name: "list_issue_statuses",
-    description: "List all valid workflow statuses in Leisure.",
+    description: "List all valid workflow statuses in Leisure (in configured order, with category and color).",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "save_status",
+    description: "Create, update, reorder, or delete a workflow status in Leisure.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update", "reorder", "delete"] },
+        id: { type: "string" },
+        name: { type: "string" },
+        newName: { type: "string" },
+        category: { type: "string", enum: ["triage", "backlog", "todo", "in_progress", "done", "canceled"] },
+        color: { type: "string" },
+        direction: { type: "string", enum: ["up", "down"] },
+        ids: { type: "array", items: { type: "string" } },
+        reassignTo: { type: "string" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "list_people",
+    description: "List assignable people in Leisure with usernames, display names, avatars, and ticket counts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "save_person",
+    description: "Create, update, or delete an assignable person in Leisure (username-first, optional display name, email, and avatar).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update", "delete"] },
+        id: { type: "string" },
+        username: { type: "string" },
+        displayName: { type: "string" },
+        email: { type: "string" },
+        avatar: { type: "string", description: "Optional https:// image URL or uploaded data:image/... URI" },
+        color: { type: "string" },
+      },
+      required: ["action"],
+    },
   },
   {
     name: "list_issue_labels",
@@ -267,7 +308,9 @@ export function createLocalBackend(dir = home) {
           if (params.project && String(t.project ?? "").trim().toLowerCase() !== params.project.trim().toLowerCase()) return false
           if (params.assignee) {
             if (params.assignee.trim().toLowerCase() === "none") return !t.assignee
-            if (String(t.assignee ?? "").trim().toLowerCase() !== params.assignee.trim().toLowerCase()) return false
+            const wanted = resolvePerson(org, params.assignee)?.username ?? params.assignee.replace(/^@+/u, "").trim()
+            const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
+            if (actual.toLowerCase() !== wanted.toLowerCase()) return false
           }
           return true
         })
@@ -305,7 +348,16 @@ export function createLocalBackend(dir = home) {
       if (!result.claimed) return result
       return { claimed: true, ticket: decorate(result.ticket, await loadOrgState(db)) }
     }),
-    listStatuses: async () => ({ statuses: STATUSES }),
+    listStatuses: () => withDb(false, async db => {
+      const items = await listStatuses(db)
+      return { statuses: items.map(s => s.name), items }
+    }),
+    statusAction: data => withDb(true, db => handleOrgAction(db, "/statuses", data)),
+    listPeople: () => withDb(false, async db => {
+      const org = await loadOrgState(db)
+      return { people: filterAndPage(await listUnifiedIndex(db), org, {}).people }
+    }),
+    personAction: data => withDb(true, db => handleOrgAction(db, "/people", data)),
     listProjects: () => withDb(false, async db => ({ projects: await listProjects(db) })),
     listTags: () => withDb(false, async db => {
       const org = await loadOrgState(db)
@@ -358,6 +410,12 @@ export function createMcpHandler(backend) {
         return await backend.claimNext({ id: args.id, assignee: args.assignee, comment: args.comment })
       case "list_issue_statuses":
         return await backend.listStatuses()
+      case "save_status":
+        return await backend.statusAction(args)
+      case "list_people":
+        return await backend.listPeople()
+      case "save_person":
+        return await backend.personAction(args)
       case "list_issue_labels":
         return await backend.listTags()
       case "list_projects":

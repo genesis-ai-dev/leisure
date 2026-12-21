@@ -1,8 +1,9 @@
 import { site } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 import {
-  STATUSES, priorityValue, renderContextBar, renderCycles, renderDetail, renderFilterBar,
-  renderFolders, renderLanes, renderList, renderManagePanel, renderSwatches, renderTags,
+  DEFAULT_STATUSES, findPerson, priorityValue, renderAvatarPreview, renderContextBar, renderCycles,
+  renderDetail, renderFilterBar, renderFolders, renderLanes, renderList, renderManagePanel,
+  renderPeople, renderSwatches, renderTags,
 } from "./views.mjs"
 
 const el = id => document.getElementById(id)
@@ -13,6 +14,8 @@ const cycleDialog = el("cycle-dialog")
 const rolloverDialog = el("rollover-dialog")
 const folderDialog = el("folder-dialog")
 const tagDialog = el("tag-dialog")
+const statusDialog = el("status-dialog")
+const personDialog = el("person-dialog")
 const manageDialog = el("manage-dialog")
 const hosted = location.origin === site
 const key = !hosted && (location.hash.slice(1) || sessionStorage.getItem("launch"))
@@ -21,18 +24,86 @@ const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
 history.replaceState(null, "", "/")
 if (key) sessionStorage.setItem("launch", key)
 
-let lane = "All tickets", cycleId = "", folderId = "", selectedTags = [], tagMode = "all"
-let cycles = [], folders = [], tags = [], editable = false
+let lane = "All tickets", cycleId = "", folderId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
+let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], editable = false
 let rows = [], selected, currentTicket = null, digest
-let listing = 0, reading = 0, account = hosted, signedIn = false, timer
+let listing = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, timer
 let freshness, loadedQuery, idle
-let folderColor = "pine", tagColor = "slate", rolloverFromId = ""
-let manageTab = "cycles", manageTagFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
+let folderColor = "pine", tagColor = "slate", statusColor = "slate", personColor = "pine"
+let personAvatarData = "", rolloverFromId = ""
+let manageTab = "cycles", manageFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
 
 const ORG_BUTTON_IDS = [
-  "new-ticket", "new-cycle", "new-folder", "new-tag",
+  "new-ticket", "new-status", "manage-statuses", "new-person", "manage-people",
+  "new-cycle", "new-folder", "new-tag",
   "manage-cycles", "manage-folders", "manage-tags",
 ]
+
+function detailContext(extra = {}) {
+  return {
+    statuses, people, cycles, folders, editable,
+    confirmDeleteTicket: confirmDeleteTicketId,
+    ...extra,
+  }
+}
+
+function statusNames() {
+  return (statuses.length ? statuses : DEFAULT_STATUSES).map(s => s.name)
+}
+
+function currentPersonAvatar() {
+  return personAvatarData || el("person-avatar-url").value.trim()
+}
+
+function updatePersonPreview() {
+  renderAvatarPreview("person-avatar-preview", {
+    username: el("person-username").value.trim() || "?",
+    displayName: el("person-display-name").value.trim(),
+    avatar: currentPersonAvatar(),
+    color: personColor,
+  })
+  el("person-avatar-clear").hidden = !currentPersonAvatar()
+}
+
+async function resizeAvatarFile(file) {
+  if (!file) return ""
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    throw new Error("Please choose a PNG, JPEG, or WebP image.")
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("Image file must be under 5 MB.")
+  }
+  const sourceUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ""))
+    reader.onerror = () => reject(new Error("Could not read image file."))
+    reader.readAsDataURL(file)
+  })
+  const img = await new Promise((resolve, reject) => {
+    const node = new Image()
+    node.onload = () => resolve(node)
+    node.onerror = () => reject(new Error("Could not decode image file."))
+    node.src = sourceUrl
+  })
+  const size = 128
+  const canvas = document.createElement("canvas")
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext("2d")
+  const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height)
+  const sx = Math.floor(((img.naturalWidth || img.width) - side) / 2)
+  const sy = Math.floor(((img.naturalHeight || img.height) - side) / 2)
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size)
+  for (const mime of ["image/webp", "image/jpeg"]) {
+    for (const quality of [0.86, 0.72, 0.55]) {
+      const out = canvas.toDataURL(mime, quality)
+      if (out.startsWith(`data:${mime};base64,`) && out.length <= 48000) return out
+    }
+  }
+  const png = canvas.toDataURL("image/png")
+  if (png.length <= 60000) return png
+  throw new Error("Avatar image is still too large after resizing. Try a simpler image.")
+}
 
 async function api(path, data = {}) {
   const response = await fetch("/" + path, {
@@ -60,7 +131,10 @@ async function api(path, data = {}) {
 }
 
 function closeOrgDialogs() {
-  for (const d of [ticketDialog, cycleDialog, rolloverDialog, folderDialog, tagDialog, manageDialog]) {
+  for (const d of [
+    ticketDialog, cycleDialog, rolloverDialog, folderDialog, tagDialog,
+    statusDialog, personDialog, manageDialog,
+  ]) {
     if (d.open) d.close()
   }
   confirmDeleteKey = ""
@@ -81,6 +155,8 @@ function clear() {
   clearTimeout(timer)
   loadedQuery = undefined
   rows = []
+  statuses = DEFAULT_STATUSES
+  people = []
   cycles = []
   folders = []
   tags = []
@@ -92,6 +168,7 @@ function clear() {
   lane = "All tickets"
   cycleId = ""
   folderId = ""
+  assigneeFilter = ""
   selectedTags = []
   tagMode = "all"
   search.value = ""
@@ -103,13 +180,14 @@ function clear() {
   el("account").textContent = "Sign in"
   for (const id of ORG_BUTTON_IDS) el(id).hidden = true
   document.body.dataset.detail = "false"
-  renderLanes([], lane)
+  renderLanes([], lane, statuses)
+  renderPeople([], "")
   renderCycles([], "")
   renderFolders([], "")
   renderTags([], [])
-  renderContextBar({ cycle: null, folder: null, tag: null, editable: false, cycleCount: 0 })
-  renderFilterBar({ cycle: null, folder: null, cycleId: "", folderId: "", selectedTags: [], tagMode })
-  renderList([], null)
+  renderContextBar({ cycle: null, folder: null, tag: null, person: null, editable: false, cycleCount: 0 })
+  renderFilterBar({ cycle: null, folder: null, cycleId: "", folderId: "", assignee: "", person: null, selectedTags: [], tagMode })
+  renderList([], null, { statuses, people })
   renderDetail(null)
 }
 
@@ -144,8 +222,49 @@ function showFreshness() {
   el("freshness").title = new Date(time).toLocaleString()
 }
 
-async function select(id, open = true) {
+function applyTicketPatch(updated, options = {}) {
+  if (!updated || !currentTicket || currentTicket.id !== updated.id) return
+  const resolvedPerson = findPerson(people, updated.assignee)
+  currentTicket = {
+    ...currentTicket,
+    ...updated,
+    cycle: updated.cycle !== undefined ? updated.cycle : currentTicket.cycle,
+    folder: updated.folder !== undefined ? updated.folder : currentTicket.folder,
+    tags: updated.tags !== undefined ? updated.tags : currentTicket.tags,
+    decisions: updated.decisions !== undefined ? updated.decisions : currentTicket.decisions,
+    assigneePerson: resolvedPerson ? {
+      id: resolvedPerson.id,
+      username: resolvedPerson.username,
+      displayName: resolvedPerson.displayName,
+      avatar: resolvedPerson.avatar,
+      color: resolvedPerson.color,
+    } : null,
+  }
+  const idx = rows.findIndex(r => r.id === updated.id)
+  if (idx >= 0) {
+    const listWrap = el("list").parentElement
+    const scrollTop = listWrap.scrollTop
+    rows = rows.map((row, i) => i === idx ? {
+      ...row,
+      title: currentTicket.title,
+      status: currentTicket.status,
+      archivedAt: currentTicket.archivedAt,
+      updatedAt: currentTicket.updatedAt,
+      assignee: currentTicket.assignee,
+      assigneePerson: currentTicket.assigneePerson,
+      source: currentTicket.source || row.source,
+    } : row)
+    renderList(rows, selected, { statuses, people })
+    listWrap.scrollTop = scrollTop
+  }
+  renderDetail(currentTicket, detailContext({ preserveState: true, ...options }))
+}
+
+async function select(id, open = true, {
+  silent = false, clearCommentDraft = false, clearTagDraft = false,
+} = {}) {
   const version = ++reading
+  const sameTicket = Boolean(id && currentTicket?.id === id)
   selected = id
   confirmDeleteTicketId = ""
   document.body.dataset.detail = String(open)
@@ -153,57 +272,92 @@ async function select(id, open = true) {
   const row = Array.from(el("list").children).find(item => item.dataset.id === id)
   if (row) {
     row.setAttribute("aria-current", "true")
-    row.scrollIntoView({ block: "nearest" })
+    if (!silent) row.scrollIntoView({ block: "nearest" })
   }
   if (!id) {
     currentTicket = null
     return renderDetail(null)
   }
-  el("detail").textContent = "Loading ticket…"
+  let loadingTimer = null
+  if (!silent && !sameTicket) {
+    loadingTimer = setTimeout(() => {
+      if (version === reading) el("detail").textContent = "Loading ticket…"
+    }, 150)
+  }
   try {
     const ticket = await api("brief", { id, digest })
     if (version !== reading) return
     currentTicket = ticket
-    renderDetail(ticket, { cycles, folders, editable, confirmDeleteTicket: confirmDeleteTicketId })
-    el("status").textContent = ""
+    renderDetail(ticket, detailContext({
+      preserveState: silent || sameTicket,
+      clearCommentDraft,
+      clearTagDraft,
+    }))
+    if (!silent) el("status").textContent = ""
   } catch (error) {
     if (version !== reading) return
-    currentTicket = null
-    renderDetail(null)
+    if (!silent) {
+      currentTicket = null
+      renderDetail(null)
+    }
     problem(error)
+  } finally {
+    if (loadingTimer) clearTimeout(loadingTimer)
   }
 }
 
-async function load({ more = false, refresh = false, preserve = false } = {}) {
+async function load({
+  more = false, refresh = false, preserve = false, silent = false,
+  refreshDetail = true, clearCommentDraft = false, clearTagDraft = false, statusMessage = "",
+} = {}) {
   clearTimeout(timer)
   const version = ++listing
   const query = search.value
-  const show = document.body.dataset.detail === "true" && (refresh || preserve)
-  if (!more) reading++
-  el("status").textContent = refresh ? "Refreshing tickets…" : ""
+  const show = document.body.dataset.detail === "true" && (refresh || preserve || silent)
+  const listWrap = el("list").parentElement
+  const prevListScroll = silent ? listWrap.scrollTop : 0
+  const myTicketId = selected
+  const myMutation = ticketMutation
+  if (!more && !silent) reading++
+  if (!silent) el("status").textContent = refresh ? "Refreshing tickets…" : ""
   try {
     const data = await api("list", {
-      query, lane, cycleId, folderId, tags: selectedTags, tagMode,
+      query, lane, cycleId, folderId, assignee: assigneeFilter, tags: selectedTags, tagMode,
       offset: more ? rows.length : 0,
       digest: more ? digest : undefined, refresh,
     })
     if (version !== listing) return
+    const prevOrgSig = silent
+      ? JSON.stringify([statuses, people, cycles, folders]) : ""
     loadedQuery = query
     account = signedIn = data.account
     editable = !!data.editable
     digest = data.snapshot.digest
     freshness = data
+    statuses = data.statuses?.length ? data.statuses : DEFAULT_STATUSES
+    people = data.people ?? []
     cycles = data.cycles ?? []
     folders = data.folders ?? []
     tags = data.tags ?? []
+    const orgChanged = silent && JSON.stringify([statuses, people, cycles, folders]) !== prevOrgSig
+    if (lane !== "All tickets" && lane !== "Archived" &&
+        !data.lanes?.some(l => l.name === lane)) {
+      lane = "All tickets"
+    }
     if (cycleId && cycleId !== "none" && !cycles.some(c => c.id === cycleId)) cycleId = ""
     if (folderId && folderId !== "none" && !folders.some(f => f.id === folderId)) folderId = ""
+    if (assigneeFilter && assigneeFilter !== "none") {
+      const matched = findPerson(people, assigneeFilter)
+      if (matched) assigneeFilter = matched.username
+    }
     if (selectedTags.length) {
       const known = new Map(tags.map(t => [t.name.toLowerCase(), t.name]))
       selectedTags = selectedTags.map(t => known.get(t.toLowerCase())).filter(Boolean)
     }
     const activeCycle = cycles.find(c => c.id === cycleId) ?? null
     const activeFolder = folders.find(f => f.id === folderId) ?? null
+    const activePerson = assigneeFilter && assigneeFilter !== "none"
+      ? (findPerson(people, assigneeFilter) ?? null) : null
     const activeTag = selectedTags.length === 1
       ? (tags.find(t => t.name.toLowerCase() === selectedTags[0].toLowerCase()) ?? null)
       : null
@@ -211,37 +365,58 @@ async function load({ more = false, refresh = false, preserve = false } = {}) {
     showFreshness()
     el("account").textContent = account ? "Sign out" : "This device"
     for (const id of ORG_BUTTON_IDS) el(id).hidden = !editable
-    el("heading").textContent = activeCycle?.name || activeFolder?.name || lane
+    el("heading").textContent = activeCycle?.name || activeFolder?.name || activePerson?.username || lane
     el("count").textContent = data.total.toLocaleString()
     rows = more ? [...rows, ...data.rows] : data.rows
-    renderLanes(data.lanes, lane)
+    renderLanes(data.lanes, lane, statuses)
+    renderPeople(people, assigneeFilter)
     renderCycles(cycles, cycleId)
     renderFolders(folders, folderId)
     renderTags(tags, selectedTags)
     renderContextBar({
-      cycle: activeCycle, folder: activeFolder, tag: activeTag, editable, cycleCount: cycles.length,
+      cycle: activeCycle, folder: activeFolder, tag: activeTag, person: activePerson,
+      editable, cycleCount: cycles.length,
     })
     renderFilterBar({
-      cycle: activeCycle, folder: activeFolder, cycleId, folderId, selectedTags, tagMode,
+      cycle: activeCycle, folder: activeFolder, cycleId, folderId,
+      assignee: assigneeFilter, person: activePerson, selectedTags, tagMode,
     })
     if (manageDialog.open) refreshManageDialog()
-    if (!more) el("list").parentElement.scrollTop = 0
     el("more").hidden = rows.length >= data.total
-    const keep = (more || refresh || preserve) && rows.some(row => row.id === selected)
+    const inRows = rows.some(row => row.id === selected)
+    const keepCurrent = silent && Boolean(selected && currentTicket?.id === selected)
+    const keep = keepCurrent || ((more || refresh || preserve) && inRows)
     const id = keep ? selected : rows[0]?.id
-    renderList(rows, id)
+    renderList(rows, id, { statuses, people })
+    if (silent) listWrap.scrollTop = prevListScroll
+    else if (!more) listWrap.scrollTop = 0
     const rolloverNotice = formatRollovers(data.rollovers)
-    el("status").textContent = rolloverNotice
+    const notice = [statusMessage, rolloverNotice].filter(Boolean).join(" ")
+    if (!silent || notice) el("status").textContent = notice
     if (!more) {
-      await select(id, show && keep)
-      if (rolloverNotice && !el("status").textContent) el("status").textContent = rolloverNotice
+      if (silent) {
+        const needsBrief = Boolean(id && (refreshDetail || data.rollovers?.length))
+        if (needsBrief && id === myTicketId && ticketMutation === myMutation) {
+          await select(id, show, { silent: true, clearCommentDraft, clearTagDraft })
+          if (notice && !el("status").textContent) el("status").textContent = notice
+        } else if (!id) {
+          currentTicket = null
+          renderDetail(null)
+        } else if (orgChanged && id === selected && currentTicket?.id === id) {
+          // Re-sync dropdown options (e.g., after statuses/people/cycles/folders changed) in place without flashing
+          renderDetail(currentTicket, detailContext({ preserveState: true }))
+        }
+      } else {
+        await select(id, show && keep)
+        if (notice && !el("status").textContent) el("status").textContent = notice
+      }
     }
   } catch (error) {
     if (version !== listing) return
-    if (!more && error.message === "400") {
+    if (!more && !silent && error.message === "400") {
       rows = []
       selected = null
-      renderList([], null)
+      renderList([], null, { statuses, people })
       renderDetail(null)
       el("more").hidden = true
       el("count").textContent = "0"
@@ -291,10 +466,13 @@ function openTicketModal(ticket = null) {
   setTicketDescMode("write")
 
   const statusSelect = el("ticket-status")
+  const allStatuses = statusNames()
   const defaultStatus = editing
     ? ticket.status
-    : (STATUSES.includes(lane) ? lane : "Todo")
-  statusSelect.replaceChildren(...STATUSES.map(s => {
+    : (allStatuses.includes(lane) ? lane : (allStatuses.includes("Todo") ? "Todo" : allStatuses[0]))
+  const statusOptions = allStatuses.includes(defaultStatus) || !defaultStatus
+    ? allStatuses : [defaultStatus, ...allStatuses]
+  statusSelect.replaceChildren(...statusOptions.map(s => {
     const opt = document.createElement("option")
     opt.value = s
     opt.textContent = s
@@ -303,7 +481,7 @@ function openTicketModal(ticket = null) {
   }))
 
   el("ticket-priority").value = String(priorityValue(ticket?.priority))
-  el("ticket-assignee").value = ticket?.assignee ?? ""
+  el("ticket-assignee").value = ticket?.assigneePerson?.username ?? ticket?.assignee ?? ""
   el("ticket-project").value = ticket?.project ?? ""
 
   const cycleSelect = el("ticket-cycle")
@@ -391,7 +569,8 @@ function formatRollovers(rollovers) {
 
 function refreshManageDialog() {
   renderManagePanel({
-    tab: manageTab, cycles, folders, tags, filter: manageTagFilter, confirmKey: confirmDeleteKey,
+    tab: manageTab, statuses, people, cycles, folders, tags,
+    filter: manageFilter, confirmKey: confirmDeleteKey,
   })
 }
 
@@ -399,9 +578,50 @@ function openManageModal(tab = "cycles") {
   manageTab = tab
   confirmDeleteKey = ""
   el("manage-error").textContent = ""
-  el("manage-filter").value = manageTagFilter
+  el("manage-filter").value = manageFilter
   refreshManageDialog()
   if (!manageDialog.open) manageDialog.showModal()
+}
+
+function openStatusModal(status = null) {
+  el("status-error").textContent = ""
+  const editing = !!status
+  el("status-id").value = status?.id ?? ""
+  el("status-dialog-title").textContent = editing ? "Edit status" : "New status"
+  el("status-save").textContent = editing ? "Save changes" : "Create status"
+  el("status-name").value = status?.name ?? ""
+  el("status-category").value = status?.category ?? "todo"
+  statusColor = status?.color ?? "slate"
+  renderSwatches("status-colors", statusColor)
+  statusDialog.showModal()
+  el("status-name").focus()
+}
+
+function openPersonModal(person = null) {
+  el("person-error").textContent = ""
+  const editing = Boolean(person?.id)
+  el("person-id").value = person?.id ?? ""
+  el("person-dialog-title").textContent = editing ? "Edit person" : "New person"
+  el("person-save").textContent = editing ? "Save changes" : "Add person"
+  const rawName = person?.username ?? ""
+  const looksLikeEmail = !editing && rawName.includes("@") && !person?.email
+  el("person-username").value = looksLikeEmail ? rawName.split("@")[0] : rawName
+  el("person-display-name").value = person?.displayName ?? ""
+  el("person-email").value = person?.email || (looksLikeEmail ? rawName : "")
+  const existingAvatar = person?.avatar ?? ""
+  if (existingAvatar.startsWith("data:")) {
+    personAvatarData = existingAvatar
+    el("person-avatar-url").value = ""
+  } else {
+    personAvatarData = ""
+    el("person-avatar-url").value = existingAvatar
+  }
+  el("person-avatar-file").value = ""
+  personColor = person?.color ?? "pine"
+  renderSwatches("person-colors", personColor)
+  updatePersonPreview()
+  personDialog.showModal()
+  el("person-username").focus()
 }
 
 function openTagModal(tag = null) {
@@ -434,29 +654,47 @@ async function deleteCycleById(id) {
   await api("cycles", { action: "delete", id })
   if (cycleId === id) cycleId = ""
   confirmDeleteKey = ""
-  await load({ preserve: true })
+  await load({ silent: true, preserve: true, refreshDetail: true })
 }
 
 async function deleteFolderById(id) {
   await api("folders", { action: "delete", id })
   if (folderId === id) folderId = ""
   confirmDeleteKey = ""
-  await load({ preserve: true })
+  await load({ silent: true, preserve: true, refreshDetail: true })
 }
 
 async function deleteTagByName(name) {
   await api("tags", { action: "delete", name })
   confirmDeleteKey = ""
-  await load({ preserve: true })
+  await load({ silent: true, preserve: true, refreshDetail: true })
+}
+
+async function deleteStatusById(id) {
+  const target = statuses.find(s => s.id === id)
+  await api("statuses", { action: "delete", id })
+  if (target && lane === target.name) lane = "All tickets"
+  confirmDeleteKey = ""
+  await load({ silent: true, preserve: true, refreshDetail: true })
+}
+
+async function deletePersonById(id) {
+  const target = people.find(p => p.id === id)
+  await api("people", { action: "delete", id })
+  if (target && assigneeFilter.toLowerCase() === target.username.toLowerCase()) assigneeFilter = ""
+  confirmDeleteKey = ""
+  await load({ silent: true, preserve: true, refreshDetail: true })
 }
 
 el("refresh").onclick = () => load({ refresh: true })
 el("more").onclick = () => load({ more: true })
 el("new-ticket").onclick = () => openTicketModal()
+el("new-status").onclick = () => openStatusModal()
+el("new-person").onclick = () => openPersonModal()
 el("new-cycle").onclick = () => openCycleModal()
 el("new-folder").onclick = () => openFolderModal()
 el("new-tag").onclick = () => openTagModal()
-for (const id of ["manage-cycles", "manage-folders", "manage-tags"]) {
+for (const id of ["manage-statuses", "manage-people", "manage-cycles", "manage-folders", "manage-tags"]) {
   el(id).onclick = () => openManageModal(el(id).dataset.openManage)
 }
 
@@ -465,6 +703,16 @@ el("sidebar").onclick = event => {
   if (!button) return
   lane = button.dataset.lane
   loadedQuery = undefined
+  void load()
+}
+
+el("people-nav").onclick = event => {
+  const button = event.target.closest("[data-person]")
+  if (!button) return
+  const target = button.dataset.person
+  assigneeFilter = assigneeFilter.toLowerCase() === target.toLowerCase() ? "" : target
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
   void load()
 }
 
@@ -492,6 +740,22 @@ el("tags-nav").onclick = event => {
 }
 
 el("context-bar").onclick = async event => {
+  const editPersonId = event.target.closest("[data-edit-person-id]")
+  if (editPersonId) {
+    return openPersonModal(people.find(p => p.id === editPersonId.dataset.editPersonId))
+  }
+  const editPersonName = event.target.closest("[data-edit-person-name]")
+  if (editPersonName) {
+    return openPersonModal(findPerson(people, editPersonName.dataset.editPersonName)
+      ?? { username: editPersonName.dataset.editPersonName })
+  }
+  const delPerson = event.target.closest("[data-delete-person]")
+  if (delPerson) {
+    try {
+      await deletePersonById(delPerson.dataset.deletePerson)
+    } catch (error) { problem(error) }
+    return
+  }
   const editCycle = event.target.closest("[data-edit-cycle]")
   if (editCycle) return openCycleModal(cycles.find(c => c.id === editCycle.dataset.editCycle))
   const rollover = event.target.closest("[data-rollover-cycle]")
@@ -527,6 +791,10 @@ el("context-bar").onclick = async event => {
 }
 
 el("filter-bar").onclick = event => {
+  if (event.target.closest("[data-clear-assignee]")) {
+    assigneeFilter = ""
+    return void load()
+  }
   if (event.target.closest("[data-clear-cycle]")) {
     cycleId = ""
     return void load()
@@ -544,6 +812,7 @@ el("filter-bar").onclick = event => {
   if (event.target.closest("[data-clear-filters]")) {
     cycleId = ""
     folderId = ""
+    assigneeFilter = ""
     selectedTags = []
     tagMode = "all"
     void load()
@@ -562,10 +831,14 @@ el("workspace").addEventListener("click", async event => {
   if (toggleArchive) {
     const id = toggleArchive.dataset.toggleArchiveTicket
     const currentlyArchived = toggleArchive.dataset.archived === "true"
+    ticketMutation++
     try {
-      await api("ticket", { action: "update", id, archived: !currentlyArchived })
-      await load({ preserve: true })
-      el("status").textContent = currentlyArchived ? `Restored ${id}.` : `Archived ${id}.`
+      const saved = await api("ticket", { action: "update", id, archived: !currentlyArchived })
+      applyTicketPatch(saved)
+      await load({
+        silent: true, preserve: true, refreshDetail: false,
+        statusMessage: currentlyArchived ? `Restored ${id}.` : `Archived ${id}.`,
+      })
     } catch (error) { problem(error) }
     return
   }
@@ -575,7 +848,7 @@ el("workspace").addEventListener("click", async event => {
     if (confirmDeleteTicketId !== id) {
       confirmDeleteTicketId = id
       if (currentTicket) {
-        renderDetail(currentTicket, { cycles, folders, editable, confirmDeleteTicket: confirmDeleteTicketId })
+        renderDetail(currentTicket, detailContext({ preserveState: true }))
       }
       return
     }
@@ -591,16 +864,23 @@ el("workspace").addEventListener("click", async event => {
   }
   const removeTag = event.target.closest("[data-remove-tag]")
   if (removeTag) {
+    ticketMutation++
     try {
       await api("ticket", {
         action: "remove-tag", id: removeTag.dataset.ticketId, tag: removeTag.dataset.removeTag,
       })
-      await load({ preserve: true })
+      await load({ silent: true, preserve: true, refreshDetail: true })
     } catch (error) { problem(error) }
     return
   }
   const detailTag = event.target.closest("#detail [data-filter-tag]")
   if (detailTag) return toggleTagFilter(detailTag.dataset.filterTag)
+  const detailPerson = event.target.closest("#detail [data-person]")
+  if (detailPerson) {
+    assigneeFilter = detailPerson.dataset.person
+    document.body.dataset.detail = "false"
+    return void load()
+  }
   const detailCycle = event.target.closest("#detail [data-cycle]")
   if (detailCycle) {
     cycleId = detailCycle.dataset.cycle
@@ -620,42 +900,91 @@ el("workspace").addEventListener("click", async event => {
 el("detail").addEventListener("change", async event => {
   const statusSelect = event.target.closest("[data-set-status]")
   if (statusSelect) {
+    ticketMutation++
     try {
-      await api("ticket", {
+      const saved = await api("ticket", {
         action: "update", id: statusSelect.dataset.setStatus, status: statusSelect.value,
       })
-      await load({ preserve: true })
-    } catch (error) { problem(error) }
+      applyTicketPatch(saved)
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    } catch (error) {
+      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      problem(error)
+    }
     return
   }
   const prioSelect = event.target.closest("[data-set-priority]")
   if (prioSelect) {
+    ticketMutation++
     try {
-      await api("ticket", {
+      const saved = await api("ticket", {
         action: "update", id: prioSelect.dataset.setPriority, priority: Number(prioSelect.value),
       })
-      await load({ preserve: true })
-    } catch (error) { problem(error) }
+      applyTicketPatch(saved)
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    } catch (error) {
+      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      problem(error)
+    }
+    return
+  }
+  const assigneeSelect = event.target.closest("[data-set-assignee]")
+  if (assigneeSelect) {
+    ticketMutation++
+    try {
+      const saved = await api("ticket", {
+        action: "update", id: assigneeSelect.dataset.setAssignee, assignee: assigneeSelect.value || null,
+      })
+      applyTicketPatch(saved)
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    } catch (error) {
+      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      problem(error)
+    }
     return
   }
   const cycleSelect = event.target.closest("[data-assign-cycle]")
   if (cycleSelect) {
+    ticketMutation++
+    const nextCycleId = cycleSelect.value || null
     try {
       await api("ticket", {
-        action: "set-cycle", id: cycleSelect.dataset.assignCycle, cycleId: cycleSelect.value || null,
+        action: "set-cycle", id: cycleSelect.dataset.assignCycle, cycleId: nextCycleId,
       })
-      await load({ preserve: true })
-    } catch (error) { problem(error) }
+      if (currentTicket && currentTicket.id === cycleSelect.dataset.assignCycle) {
+        currentTicket = {
+          ...currentTicket,
+          cycle: nextCycleId ? (cycles.find(c => c.id === nextCycleId) ?? null) : null,
+        }
+        renderDetail(currentTicket, detailContext({ preserveState: true }))
+      }
+      await load({ silent: true, preserve: true, refreshDetail: true })
+    } catch (error) {
+      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      problem(error)
+    }
     return
   }
   const folderSelect = event.target.closest("[data-assign-folder]")
   if (folderSelect) {
+    ticketMutation++
+    const nextFolderId = folderSelect.value || null
     try {
       await api("ticket", {
-        action: "set-folder", id: folderSelect.dataset.assignFolder, folderId: folderSelect.value || null,
+        action: "set-folder", id: folderSelect.dataset.assignFolder, folderId: nextFolderId,
       })
-      await load({ preserve: true })
-    } catch (error) { problem(error) }
+      if (currentTicket && currentTicket.id === folderSelect.dataset.assignFolder) {
+        currentTicket = {
+          ...currentTicket,
+          folder: nextFolderId ? (folders.find(f => f.id === nextFolderId) ?? null) : null,
+        }
+        renderDetail(currentTicket, detailContext({ preserveState: true }))
+      }
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    } catch (error) {
+      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      problem(error)
+    }
   }
 })
 
@@ -664,13 +993,25 @@ el("detail").addEventListener("submit", async event => {
   if (commentForm) {
     event.preventDefault()
     const input = commentForm.querySelector("textarea")
+    const submitBtn = commentForm.querySelector("button[type=submit]")
     const body = input.value.trim()
     if (!body) return
+    ticketMutation++
+    if (submitBtn) submitBtn.disabled = true
     try {
-      await api("ticket", { action: "comment", id: commentForm.dataset.addCommentForm, body })
+      const res = await api("ticket", { action: "comment", id: commentForm.dataset.addCommentForm, body })
       input.value = ""
-      await load({ preserve: true })
-    } catch (error) { problem(error) }
+      if (res?.ticket) {
+        applyTicketPatch(res.ticket, { clearCommentDraft: true })
+        await load({ silent: true, preserve: true, refreshDetail: false })
+      } else {
+        await load({ silent: true, preserve: true, refreshDetail: true, clearCommentDraft: true })
+      }
+    } catch (error) {
+      problem(error)
+    } finally {
+      if (submitBtn) submitBtn.disabled = false
+    }
     return
   }
   const form = event.target.closest("[data-add-tag-form]")
@@ -679,10 +1020,11 @@ el("detail").addEventListener("submit", async event => {
   const input = form.querySelector("input")
   const value = input.value.trim()
   if (!value) return
+  ticketMutation++
   try {
     await api("ticket", { action: "add-tag", id: form.dataset.addTagForm, tag: value })
     input.value = ""
-    await load({ preserve: true })
+    await load({ silent: true, preserve: true, refreshDetail: true, clearTagDraft: true })
   } catch (error) { problem(error) }
 })
 
@@ -717,8 +1059,12 @@ el("ticket-form").onsubmit = async event => {
       await load({ preserve: true })
       el("status").textContent = `Created ${saved.id}.`
     } else {
-      await load({ preserve: true })
-      if (saved?.id) el("status").textContent = `Updated ${saved.id}.`
+      ticketMutation++
+      applyTicketPatch(saved)
+      await load({
+        silent: true, preserve: true, refreshDetail: true,
+        statusMessage: saved?.id ? `Updated ${saved.id}.` : "",
+      })
     }
   } catch (error) {
     el("ticket-error").textContent = error.detail || (uuid ? "Could not update ticket." : "Could not create ticket.")
@@ -740,12 +1086,11 @@ el("cycle-form").onsubmit = async event => {
       description: el("cycle-desc").value,
     })
     cycleDialog.close()
-    await load({ preserve: true })
     const rolledMsg = formatRollovers(saved?.rollovers)
     const baseMsg = !id && saved?.name ? `Created cycle #${saved.number} ${saved.name}.`
       : saved?.name ? `Updated cycle #${saved.number} ${saved.name}.` : ""
     const combined = [baseMsg, rolledMsg].filter(Boolean).join(" ")
-    if (combined) el("status").textContent = combined
+    await load({ silent: true, preserve: true, refreshDetail: true, statusMessage: combined })
   } catch (error) {
     el("cycle-error").textContent = error.detail || "Could not save cycle."
   }
@@ -787,8 +1132,10 @@ el("folder-form").onsubmit = async event => {
       color: folderColor,
     })
     folderDialog.close()
-    await load({ preserve: true })
-    if (!id && saved?.name) el("status").textContent = `Created folder ${saved.name}.`
+    await load({
+      silent: true, preserve: true, refreshDetail: true,
+      statusMessage: !id && saved?.name ? `Created folder ${saved.name}.` : "",
+    })
   } catch (error) {
     el("folder-error").textContent = error.detail || "Could not save folder."
   }
@@ -821,31 +1168,132 @@ el("tag-form").onsubmit = async event => {
           t.toLowerCase() === original.toLowerCase() ? updated.name : t)
       }
       tagDialog.close()
-      await load({ preserve: true })
-      if (updated?.name) el("status").textContent = `Updated tag #${updated.name}.`
+      await load({
+        silent: true, preserve: true, refreshDetail: true,
+        statusMessage: updated?.name ? `Updated tag #${updated.name}.` : "",
+      })
     } else {
       const created = await api("tags", {
         action: "create", name: nextName, color: tagColor,
       })
       tagDialog.close()
-      await load({ preserve: true })
-      if (created?.name) el("status").textContent = `Created tag #${created.name}.`
+      await load({
+        silent: true, preserve: true, refreshDetail: true,
+        statusMessage: created?.name ? `Created tag #${created.name}.` : "",
+      })
     }
   } catch (error) {
     el("tag-error").textContent = error.detail || (original ? "Could not update tag." : "Could not create tag.")
   }
 }
 
+el("status-colors").onclick = event => {
+  const btn = event.target.closest("[data-swatch]")
+  if (!btn) return
+  statusColor = btn.dataset.swatch
+  renderSwatches("status-colors", statusColor)
+}
+el("status-cancel").onclick = () => statusDialog.close()
+el("status-form").onsubmit = async event => {
+  event.preventDefault()
+  el("status-error").textContent = ""
+  const id = el("status-id").value
+  const prev = id ? statuses.find(s => s.id === id) : null
+  try {
+    const saved = await api("statuses", {
+      action: id ? "update" : "create",
+      ...(id ? { id } : {}),
+      name: el("status-name").value,
+      category: el("status-category").value,
+      color: statusColor,
+    })
+    if (prev && saved?.name && lane === prev.name) lane = saved.name
+    statusDialog.close()
+    await load({
+      silent: true, preserve: true, refreshDetail: true,
+      statusMessage: !id && saved?.name ? `Created status ${saved.name}.`
+        : saved?.name ? `Updated status ${saved.name}.` : "",
+    })
+  } catch (error) {
+    el("status-error").textContent = error.detail || "Could not save status."
+  }
+}
+
+el("person-colors").onclick = event => {
+  const btn = event.target.closest("[data-swatch]")
+  if (!btn) return
+  personColor = btn.dataset.swatch
+  renderSwatches("person-colors", personColor)
+  updatePersonPreview()
+}
+el("person-username").oninput = updatePersonPreview
+el("person-display-name").oninput = updatePersonPreview
+el("person-avatar-url").oninput = () => {
+  personAvatarData = ""
+  updatePersonPreview()
+}
+el("person-avatar-file").onchange = async event => {
+  el("person-error").textContent = ""
+  const file = event.target.files?.[0]
+  if (!file) return
+  try {
+    personAvatarData = await resizeAvatarFile(file)
+    el("person-avatar-url").value = ""
+    updatePersonPreview()
+  } catch (error) {
+    el("person-error").textContent = error.message || "Could not process avatar image."
+  } finally {
+    event.target.value = ""
+  }
+}
+el("person-avatar-clear").onclick = () => {
+  personAvatarData = ""
+  el("person-avatar-url").value = ""
+  el("person-avatar-file").value = ""
+  updatePersonPreview()
+}
+el("person-cancel").onclick = () => personDialog.close()
+el("person-form").onsubmit = async event => {
+  event.preventDefault()
+  el("person-error").textContent = ""
+  const id = el("person-id").value
+  const prev = id ? people.find(p => p.id === id) : null
+  try {
+    const saved = await api("people", {
+      action: id ? "update" : "create",
+      ...(id ? { id } : {}),
+      username: el("person-username").value,
+      displayName: el("person-display-name").value,
+      email: el("person-email").value,
+      avatar: currentPersonAvatar(),
+      color: personColor,
+    })
+    if (prev && saved?.username && assigneeFilter.toLowerCase() === prev.username.toLowerCase()) {
+      assigneeFilter = saved.username
+    }
+    personDialog.close()
+    await load({
+      silent: true, preserve: true, refreshDetail: true,
+      statusMessage: !id && saved?.username ? `Added ${saved.username}.`
+        : saved?.username ? `Updated ${saved.username}.` : "",
+    })
+  } catch (error) {
+    el("person-error").textContent = error.detail || "Could not save person."
+  }
+}
+
 el("manage-close").onclick = () => manageDialog.close()
 manageDialog.onclose = () => { confirmDeleteKey = "" }
 el("manage-filter").oninput = event => {
-  manageTagFilter = event.target.value
+  manageFilter = event.target.value
   confirmDeleteKey = ""
   refreshManageDialog()
 }
 el("manage-new").onclick = event => {
   const kind = event.currentTarget.dataset.manageNew
-  if (kind === "cycle") openCycleModal()
+  if (kind === "status") openStatusModal()
+  else if (kind === "person") openPersonModal()
+  else if (kind === "cycle") openCycleModal()
   else if (kind === "folder") openFolderModal()
   else if (kind === "tag") openTagModal()
 }
@@ -856,6 +1304,92 @@ manageDialog.addEventListener("click", async event => {
     confirmDeleteKey = ""
     el("manage-error").textContent = ""
     refreshManageDialog()
+    return
+  }
+  const moveUp = event.target.closest("[data-move-status-up]")
+  if (moveUp) {
+    el("manage-error").textContent = ""
+    try {
+      await api("statuses", { action: "reorder", id: moveUp.dataset.moveStatusUp, direction: "up" })
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not reorder status."
+    }
+    return
+  }
+  const moveDown = event.target.closest("[data-move-status-down]")
+  if (moveDown) {
+    el("manage-error").textContent = ""
+    try {
+      await api("statuses", { action: "reorder", id: moveDown.dataset.moveStatusDown, direction: "down" })
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not reorder status."
+    }
+    return
+  }
+  const viewStatus = event.target.closest("[data-manage-filter-status]")
+  if (viewStatus) {
+    lane = viewStatus.dataset.manageFilterStatus
+    manageDialog.close()
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const editStatus = event.target.closest("[data-edit-status]")
+  if (editStatus) {
+    confirmDeleteKey = ""
+    return openStatusModal(statuses.find(s => s.id === editStatus.dataset.editStatus))
+  }
+  const delStatus = event.target.closest("[data-manage-delete-status]")
+  if (delStatus) {
+    const id = delStatus.dataset.manageDeleteStatus
+    const key = "status:" + id
+    if (confirmDeleteKey !== key) {
+      confirmDeleteKey = key
+      refreshManageDialog()
+      return
+    }
+    el("manage-error").textContent = ""
+    try {
+      await deleteStatusById(id)
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not delete status."
+    }
+    return
+  }
+  const viewPerson = event.target.closest("[data-manage-filter-person]")
+  if (viewPerson) {
+    assigneeFilter = viewPerson.dataset.manageFilterPerson
+    manageDialog.close()
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const editPersonId = event.target.closest("[data-edit-person-id]")
+  if (editPersonId) {
+    confirmDeleteKey = ""
+    return openPersonModal(people.find(p => p.id === editPersonId.dataset.editPersonId))
+  }
+  const editPersonName = event.target.closest("[data-edit-person-name]")
+  if (editPersonName) {
+    confirmDeleteKey = ""
+    return openPersonModal(findPerson(people, editPersonName.dataset.editPersonName)
+      ?? { username: editPersonName.dataset.editPersonName })
+  }
+  const delPerson = event.target.closest("[data-manage-delete-person]")
+  if (delPerson) {
+    const id = delPerson.dataset.manageDeletePerson
+    const key = "person:" + id
+    if (confirmDeleteKey !== key) {
+      confirmDeleteKey = key
+      refreshManageDialog()
+      return
+    }
+    el("manage-error").textContent = ""
+    try {
+      await deletePersonById(id)
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not delete person."
+    }
     return
   }
   const viewCycle = event.target.closest("[data-manage-filter-cycle]")

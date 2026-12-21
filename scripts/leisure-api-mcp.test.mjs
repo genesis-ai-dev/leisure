@@ -114,10 +114,24 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       const comments = await client.listComments("AQU-10")
       expect(comments.comments.at(-1).body).toBe("Fixed on branch `aqu-10`.")
 
-      // Projects, tags, statuses, folders, cycles
+      // Projects, tags, statuses, people, folders, cycles
       const { statuses } = await client.listStatuses()
       expect(statuses).toContain("Triage")
       expect(statuses).toContain("Awaiting Deployment")
+      const customStatus = await client.statusAction({
+        action: "create", name: "In Review", category: "in_progress", color: "indigo",
+      })
+      expect(customStatus.name).toBe("In Review")
+      expect((await client.listStatuses()).statuses).toContain("In Review")
+      await client.statusAction({ action: "delete", id: customStatus.id })
+
+      const person = await client.personAction({
+        action: "create", username: "ada", displayName: "Ada Lovelace", email: "ada@example.com",
+      })
+      expect(person.username).toBe("ada")
+      expect((await client.listPeople()).people.map(p => p.username)).toContain("ada")
+      await client.personAction({ action: "delete", id: person.id })
+
       const { projects } = await client.listProjects()
       expect(projects.map(p => p.name)).toEqual(["Prototype Debugging", "Editor V1"])
 

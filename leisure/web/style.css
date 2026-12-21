@@ -80,6 +80,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .results, #detail { overflow: auto; overscroll-behavior: contain }
 .org-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e3e8e2 }
 .section-head { justify-content: space-between; padding: 8px 6px 6px 12px }
+.rail-top-head { padding-top: 16px }
 .section-head .team { padding: 0 }
 .section-actions { display: inline-flex; align-items: center; gap: 2px }
 .manage-btn {
@@ -101,16 +102,54 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .lane[data-lane="Archived"] { margin-top: 8px }
 .dot {
   width: 13px; height: 13px; flex: none; margin: 0 2px;
-  border-radius: 50%; border: 1.6px solid #85938f;
+  border-radius: 50%; border: 1.6px solid var(--swatch, #85938f);
 }
-.backlog { border-style: dashed }
-.underway, .review, .waiting, .done {
-  border-color: currentColor; background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+.dot.backlog { border-style: dashed }
+.dot.in-progress, .underway, .review, .waiting {
+  border-color: var(--swatch, currentColor);
+  background: linear-gradient(90deg, var(--swatch, currentColor) 50%, transparent 50%);
 }
 .underway { color: #b97d12 }
 .review { color: #7764b6 }
 .waiting { color: #3879a2 }
-.done { color: #258275; background: currentColor; box-shadow: inset 0 0 0 1.5px white }
+.dot.done, .done {
+  border-color: var(--swatch, #258275);
+  background: var(--swatch, #258275);
+  box-shadow: inset 0 0 0 1.5px white;
+}
+.status-icon { color: var(--swatch, currentColor) }
+
+/* Avatars */
+.avatar {
+  position: relative; display: inline-grid; place-items: center; flex: none;
+  border-radius: 50%; overflow: hidden; user-select: none;
+  background: var(--swatch-bg, #e2f1eb); color: var(--swatch-fg, #0f4c43);
+  border: 1px solid color-mix(in srgb, var(--swatch, #12594e) 24%, transparent);
+  font-weight: 650; text-transform: uppercase; line-height: 1;
+}
+.avatar-xs { width: 17px; height: 17px; font-size: 9px }
+.avatar-sm { width: 22px; height: 22px; font-size: 10px }
+.avatar-md { width: 28px; height: 28px; font-size: 11.5px }
+.avatar-lg { width: 48px; height: 48px; font-size: 18px }
+.avatar-img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.avatar-fallback { display: grid; place-items: center; width: 100%; height: 100% }
+.owner-pill { display: inline-flex; align-items: center; gap: 5px; min-width: 0 }
+.owner-pill::before { content: "·"; margin-right: 1px; color: var(--muted) }
+.comment-author { display: inline-flex; align-items: center; gap: 7px; min-width: 0 }
+.avatar-editor {
+  display: flex; align-items: center; gap: 14px; margin: 0 0 14px;
+  padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--wash);
+}
+.avatar-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.avatar-upload-btn { display: inline-flex; align-items: center; cursor: pointer; margin: 0; font-weight: 550 }
+.avatar-upload-btn:hover { background: var(--wash); color: var(--pine) }
+.order-btn {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0 !important;
+  font-size: 12px; line-height: 1;
+}
+.order-btn:disabled { opacity: .35; cursor: default }
 
 /* Cycle status & folder markers */
 .cycle-dot {
@@ -444,6 +483,7 @@ dialog input:disabled { background: var(--wash); color: var(--muted); cursor: no
 .icon-close:hover { background: var(--wash); color: var(--ink) }
 .manage-tabs {
   display: flex; gap: 6px; border-bottom: 1px solid var(--rule); padding-bottom: 10px; margin-bottom: 12px;
+  flex-wrap: wrap;
 }
 .manage-tabs [role=tab] {
   padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 550;
@@ -530,6 +570,7 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
   #sidebar { display: flex; gap: 2px; flex: none }
   .org-section { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0 0 0 6px; border-top: 0; border-left: 1px solid var(--rule); flex: none }
   .section-head { padding: 0 }
+  .rail-top-head { display: none }
   .manage-btn { display: none }
   .org-list, .tag-cloud { display: flex; flex-wrap: nowrap; gap: 4px; padding: 0 }
   .org-empty { display: none }

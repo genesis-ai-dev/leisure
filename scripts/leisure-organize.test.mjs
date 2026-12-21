@@ -9,10 +9,14 @@ import { snapshot } from "../leisure/snapshot.mjs"
 import { explorer } from "../leisure/explorer.mjs"
 import { dashboard } from "../leisure/dash.mjs"
 import {
-  addTicketTag, createCycle, createFolder, createTag, deleteCycle, deleteFolder, deleteTag,
-  enrichTicket, filterAndPage, loadOrgState, nextCycleFor, removeTicketTag, rolloverCycle,
-  rolloverExpiredCycles, setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
+  addTicketTag, createCycle, createFolder, createPerson, createStatus, createTag,
+  deleteCycle, deleteFolder, deletePerson, deleteStatus, deleteTag,
+  enrichTicket, filterAndPage, listPeople, listStatuses, loadOrgState, nextCycleFor,
+  removeTicketTag, reorderStatuses, rolloverCycle, rolloverExpiredCycles,
+  setTicketCycle, setTicketFolder, updateCycle, updateFolder, updatePerson,
+  updateStatus, updateTag,
 } from "../leisure/organize.mjs"
+import { createLocalTicket, getLocalTicket, localIndexRows, mergeIndexRows } from "../leisure/tickets.mjs"
 import { fixture, site } from "./leisure-dash-fixture.mjs"
 import { sample } from "./leisure-sample.mjs"
 
@@ -464,6 +468,173 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(run("cycle", "rollover")).toContain("No expired cycles needed rollover")
     } finally {
       cleanup(dir)
+    }
+  })
+
+  it("manages custom workflow statuses (create, rename, reorder, delete) and drives ticket validation & cycles", async () => {
+    const dir = temp()
+    const db = openLedger(dir, true)
+    try {
+      install(db, snapshot([sample(1, { status: "Todo" })]))
+
+      // Built-in defaults are active before customization
+      const initial = await listStatuses(db)
+      expect(initial.map(s => s.name)).toContain("Todo")
+      expect(initial.map(s => s.name)).toContain("Done")
+
+      // Reserved names rejected
+      await expect(createStatus(db, { name: "Archived" })).rejects.toThrow(/reserved/i)
+      await expect(createStatus(db, { name: "All tickets" })).rejects.toThrow(/reserved/i)
+
+      // Create custom status and assign a ticket to it
+      const review = await createStatus(db, { name: "In Review", category: "in_progress", color: "indigo" })
+      expect(review).toMatchObject({ name: "In Review", category: "in_progress", color: "indigo" })
+
+      const ticket = await createLocalTicket(db, { title: "Check custom status", status: "In Review" })
+      expect(ticket.status).toBe("In Review")
+
+      // Cycle progress recognizes custom in_progress and done categories
+      const cycle = await createCycle(db, {
+        name: "Custom Sprint", startsAt: "2026-12-01", endsAt: "2026-12-31",
+      }, Date.parse("2026-12-15T12:00:00Z"))
+      await setTicketCycle(db, ticket.id, cycle.id)
+      const org1 = await loadOrgState(db, "2026-12-15")
+      const merged1 = mergeIndexRows(indexRows(db), await localIndexRows(db))
+      const page1 = filterAndPage(merged1, org1, { cycleId: cycle.id })
+      expect(page1.cycles[0]).toMatchObject({ total: 1, inProgress: 1, completed: 0, incomplete: 1 })
+
+      // Rename status updates existing local_tickets in that status
+      const renamed = await updateStatus(db, { id: review.id, name: "Code Review", category: "done", color: "pine" })
+      expect(renamed).toMatchObject({ name: "Code Review", category: "done", color: "pine" })
+      expect((await getLocalTicket(db, ticket.id)).status).toBe("Code Review")
+
+      const org2 = await loadOrgState(db, "2026-12-15")
+      const merged2 = mergeIndexRows(indexRows(db), await localIndexRows(db))
+      const page2 = filterAndPage(merged2, org2, { cycleId: cycle.id })
+      expect(page2.cycles[0]).toMatchObject({ total: 1, inProgress: 0, completed: 1, incomplete: 0 })
+
+      // Reorder status upward and verify lane order
+      const beforeOrder = (await listStatuses(db)).map(s => s.name)
+      const idxBefore = beforeOrder.indexOf("Code Review")
+      const afterReorder = await reorderStatuses(db, { id: review.id, direction: "up" })
+      expect(afterReorder.map(s => s.name).indexOf("Code Review")).toBe(idxBefore - 1)
+
+      // Delete status with reassignTo migrates local_tickets cleanly
+      const del = await deleteStatus(db, { id: review.id, reassignTo: "Done" })
+      expect(del).toMatchObject({ id: review.id, deleted: true })
+      expect((await getLocalTicket(db, ticket.id)).status).toBe("Done")
+      expect((await listStatuses(db)).some(s => s.id === review.id)).toBe(false)
+    } finally {
+      db.close()
+      cleanup(dir)
+    }
+  })
+
+  it("manages assignable people with usernames and avatars and resolves them across tickets and comments", async () => {
+    const dir = temp()
+    const db = openLedger(dir, true)
+    const pngAvatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    try {
+      const mirrored = sample(1, { assignee: "ada@example.com" })
+      install(db, snapshot([mirrored]))
+
+      // Rejects unsafe avatar formats
+      await expect(createPerson(db, { username: "bad", avatar: "data:image/svg+xml;base64,PHN2Zz4=" }))
+        .rejects.toThrow(/avatar/i)
+      await expect(createPerson(db, { username: "bad2", avatar: "http://example.com/a.png" }))
+        .rejects.toThrow(/https/i)
+
+      // Create people with username (leading @ stripped), optional email, and avatar
+      const ada = await createPerson(db, {
+        username: "@ada",
+        displayName: "Ada Lovelace",
+        email: "ada@example.com",
+        avatar: pngAvatar,
+        color: "teal",
+      })
+      expect(ada).toMatchObject({
+        username: "ada",
+        displayName: "Ada Lovelace",
+        email: "ada@example.com",
+        avatar: pngAvatar,
+        color: "teal",
+      })
+
+      const matt = await createPerson(db, {
+        username: "mthomas",
+        email: "matt@example.com",
+        avatar: "https://example.com/matt.png",
+        color: "pine",
+      })
+      expect(matt.username).toBe("mthomas")
+
+      // Creating a ticket with email normalizes assignee to canonical username
+      const created = await createLocalTicket(db, { title: "Avatar ticket", assignee: "matt@example.com" })
+      expect(created.assignee).toBe("mthomas")
+
+      const org = await loadOrgState(db)
+      // Mirrored ticket assigned by email resolves to Ada's username & avatar
+      const enrichedMirrored = enrichTicket(mirrored, org)
+      expect(enrichedMirrored.assigneePerson).toMatchObject({
+        id: ada.id, username: "ada", avatar: pngAvatar, color: "teal",
+      })
+
+      // Filtering by assignee username matches both mirrored email-assigned and native username-assigned tickets
+      const merged = mergeIndexRows(indexRows(db), await localIndexRows(db))
+      expect(filterAndPage(merged, org, { assignee: "ada" }).numbers).toEqual([1])
+      expect(filterAndPage(merged, org, { assignee: "mthomas" }).numbers).toEqual([2])
+
+      // Renaming username updates local_tickets assigned to that person
+      await updatePerson(db, { id: matt.id, username: "matt" })
+      expect((await getLocalTicket(db, created.id)).assignee).toBe("matt")
+      expect((await listPeople(db)).map(p => p.username)).toEqual(["ada", "matt"])
+
+      // Deleting person removes them from directory without deleting tickets
+      await deletePerson(db, matt.id)
+      expect((await listPeople(db)).map(p => p.username)).toEqual(["ada"])
+      expect((await getLocalTicket(db, created.id)).assignee).toBe("matt")
+    } finally {
+      db.close()
+      cleanup(dir)
+    }
+
+    // Hosted dashboard resolves authenticated email to registered username on comments and supports /statuses & /people
+    const hosted = fixture([sample(10)])
+    hosted.gate.status = 200
+    let cookie = ""
+    const call = (path, body = {}) => dashboard(new Request(site + path, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { Origin: site, "Content-Type": "application/json", cookie },
+    }), hosted.env)
+    try {
+      const login = await call("/login", { username: "qa", password: "secret" })
+      cookie = login.headers.get("set-cookie").split(";")[0]
+
+      const personRes = await call("/people", {
+        action: "create", username: "qa_lead", email: "qa@example.invalid", avatar: pngAvatar,
+      })
+      expect(personRes.status).toBe(200)
+      const statusRes = await call("/statuses", {
+        action: "create", name: "QA Signoff", category: "in_progress", color: "teal",
+      })
+      expect(statusRes.status).toBe(200)
+
+      const cmt = await (await call("/ticket", {
+        action: "comment", id: "AQU-10", body: "Signed off!",
+      })).json()
+      expect(cmt.comment.author).toBe("qa_lead")
+
+      const moved = await (await call("/ticket", {
+        action: "update", id: "AQU-10", status: "QA Signoff", assignee: "qa_lead",
+      })).json()
+      expect(moved).toMatchObject({ status: "QA Signoff", assignee: "qa_lead" })
+
+      const page = await (await call("/list", { assignee: "qa_lead" })).json()
+      expect(page.total).toBe(1)
+      expect(page.rows[0].assigneePerson).toMatchObject({ username: "qa_lead", avatar: pngAvatar })
+      expect(page.statuses.map(s => s.name)).toContain("QA Signoff")
+    } finally {
+      hosted.close()
     }
   })
 })

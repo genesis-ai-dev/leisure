@@ -10,7 +10,7 @@ import { cacheFiles } from "./files.mjs"
 import {
   addTicketTag, createCycle, createFolder, createTag, deleteCycle, deleteFolder, deleteTag,
   enrichTicket, filterAndPage, findCycle, findFolder, loadOrgState, nextCycleFor,
-  planExpiredRollover, removeTicketTag, rolloverCycle, rolloverExpiredCycles,
+  planExpiredRollover, removeTicketTag, resolvePerson, rolloverCycle, rolloverExpiredCycles,
   setTicketCycle, setTicketFolder, updateCycle, updateFolder, updateTag,
 } from "./organize.mjs"
 import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
@@ -115,8 +115,10 @@ async function filteredTickets(db, {
     if (assignee) {
       if (assignee.trim().toLowerCase() === "none") {
         if (record.assignee) continue
-      } else if (String(record.assignee ?? "").trim().toLowerCase() !== assignee.trim().toLowerCase()) {
-        continue
+      } else {
+        const wanted = resolvePerson(org, assignee)?.username ?? assignee.replace(/^@+/u, "").trim()
+        const actual = resolvePerson(org, record.assignee)?.username ?? String(record.assignee ?? "").trim()
+        if (actual.toLowerCase() !== wanted.toLowerCase()) continue
       }
     }
     results.push({ ...enrichTicket(record, org), gitBranchName: branchSlugForTicket(record) })

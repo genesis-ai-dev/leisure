@@ -4,7 +4,6 @@ import { lanes } from "./page.mjs"
 
 export const STATUSES = lanes
 export const PRIORITY_NAMES = ["None", "Urgent", "High", "Medium", "Low"]
-const STATUS_SET = new Set(STATUSES)
 const MAX_TITLE = 200
 const MAX_DESCRIPTION = 32000
 // Room for a full drain-todo patch (up to 20,000 characters) and its summary in one comment.
@@ -94,15 +93,35 @@ function cleanMarkdown(value, max, label, required = false) {
   return text
 }
 
-export function cleanStatus(value, fallback = "Todo") {
+export function cleanStatus(value, fallback = "Todo", allowed = STATUSES) {
   if (value == null || value === "") return fallback
   if (typeof value !== "string") throw ticketError("Invalid status")
   const trimmed = value.trim()
-  const exact = STATUSES.find(s => s.toLowerCase() === trimmed.toLowerCase())
-  if (!exact || !STATUS_SET.has(exact)) {
-    throw ticketError(`Status must be one of: ${STATUSES.join(", ")}`)
+  const list = Array.isArray(allowed) && allowed.length ? allowed : STATUSES
+  const exact = list.find(s => s.toLowerCase() === trimmed.toLowerCase())
+  if (!exact) {
+    throw ticketError(`Status must be one of: ${list.join(", ")}`)
   }
   return exact
+}
+
+async function activeStatusNames(io) {
+  const rows = await safeAll(io,
+    "SELECT name FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  return rows.length ? rows.map(r => r.name) : STATUSES
+}
+
+async function resolveCanonicalAssignee(io, value) {
+  const cleaned = cleanLine(value, MAX_FIELD, "Assignee", false)
+  if (!cleaned) return null
+  const stripped = cleaned.startsWith("@") && cleaned.length > 1 ? cleaned.slice(1).trim() : cleaned
+  const match = await safeFirst(io,
+    `SELECT username FROM people
+     WHERE username=? COLLATE NOCASE OR (email <> '' AND email=? COLLATE NOCASE)
+     LIMIT 1`,
+    stripped, cleaned,
+  )
+  return match?.username ?? cleaned
 }
 
 export function cleanPriority(value, fallback = 0) {
@@ -335,11 +354,13 @@ export async function getAnyTicket(db, ref) {
 
 export async function createLocalTicket(db, input, now = Date.now()) {
   const io = adapter(db)
+  const allowedStatuses = await activeStatusNames(io)
+  const defaultStatus = allowedStatuses.includes("Todo") ? "Todo" : allowedStatuses[0]
   const title = cleanLine(input?.title, MAX_TITLE, "Title", true)
   const description = cleanMarkdown(input?.description, MAX_DESCRIPTION, "Description", false)
-  const status = cleanStatus(input?.status ?? input?.state, "Todo")
+  const status = cleanStatus(input?.status ?? input?.state, defaultStatus, allowedStatuses)
   const priority = cleanPriority(input?.priority, 0)
-  const assignee = cleanLine(input?.assignee, MAX_FIELD, "Assignee", false)
+  const assignee = await resolveCanonicalAssignee(io, input?.assignee)
   const project = cleanLine(input?.project, MAX_FIELD, "Project", false)
   const cycleId = cleanLine(input?.cycleId, 64, "Cycle ID", false)
   const folderId = cleanLine(input?.folderId, 64, "Folder ID", false)
@@ -537,6 +558,10 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
     ? cleanMarkdown(input.comment, MAX_COMMENT, "Comment", true) : ""
   const commentAuthor = cleanLine(input?.commentAuthor, MAX_FIELD, "Author", false) || "Leisure user"
 
+  const allowedStatuses = await activeStatusNames(io)
+  const resolvedAssignee = input?.assignee !== undefined
+    ? await resolveCanonicalAssignee(io, input.assignee) : undefined
+
   let nextCycleId
   if (input?.cycleId !== undefined) {
     nextCycleId = cleanLine(input.cycleId, 64, "Cycle ID", false)
@@ -565,11 +590,11 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
       ? cleanMarkdown(input.description, MAX_DESCRIPTION, "Description", false) : ticket.description
     const statusInput = input?.status !== undefined ? input.status : input?.state
     const nextStatus = statusInput !== undefined
-      ? cleanStatus(statusInput, ticket.status) : ticket.status
+      ? cleanStatus(statusInput, ticket.status, allowedStatuses) : ticket.status
     const nextPriority = input?.priority !== undefined
       ? cleanPriority(input.priority, ticket.priority?.value ?? 0) : ticket.priority
-    const nextAssignee = input?.assignee !== undefined
-      ? cleanLine(input.assignee, MAX_FIELD, "Assignee", false) : ticket.assignee
+    const nextAssignee = resolvedAssignee !== undefined
+      ? resolvedAssignee : ticket.assignee
     const nextProject = input?.project !== undefined
       ? cleanLine(input.project, MAX_FIELD, "Project", false) : ticket.project
     const nextRelations = mergeRelations(ticket.relations, input)
@@ -693,12 +718,16 @@ export async function deleteLocalTicket(db, ref) {
 export async function localIndexRows(db) {
   const io = adapter(db)
   const rows = await safeAll(io,
-    "SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels FROM local_tickets ORDER BY number DESC")
+    `SELECT number, uuid, status, archived,
+       json_extract(payload,'$.assignee') AS assignee,
+       COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+     FROM local_tickets ORDER BY number DESC`)
   return rows.map(r => ({
     number: r.number,
     uuid: r.uuid,
     status: r.status,
     archived: r.archived,
+    assignee: r.assignee ?? null,
     labels: r.labels ?? "[]",
     source: "leisure",
   }))
@@ -712,13 +741,17 @@ export async function searchLocalIndexRows(db, query) {
   const exactNum = /^AQU-([1-9]\d{0,9})$/i.exec(trimmed)?.[1]
   if (exactNum) {
     const rows = await safeAll(io,
-      "SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels FROM local_tickets WHERE number=?",
+      `SELECT number, uuid, status, archived,
+         json_extract(payload,'$.assignee') AS assignee,
+         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+       FROM local_tickets WHERE number=?`,
       Number(exactNum))
     return rows.map(r => ({
       number: r.number,
       uuid: r.uuid,
       status: r.status,
       archived: r.archived,
+      assignee: r.assignee ?? null,
       labels: r.labels ?? "[]",
       source: "leisure",
     }))
@@ -762,6 +795,7 @@ export async function searchLocalIndexRows(db, query) {
         uuid: row.uuid,
         status: row.status,
         archived: row.archived,
+        assignee: p.assignee ?? null,
         labels: JSON.stringify(p.labels ?? []),
         source: "leisure",
       })
@@ -820,7 +854,9 @@ export async function listUnifiedIndex(db, query = "") {
   let linearRows = []
   if (exactNum) {
     linearRows = await safeAll(io,
-      `SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+      `SELECT number, uuid, status, archived,
+         json_extract(payload,'$.assignee') AS assignee,
+         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
        FROM tickets WHERE ${published} AND number=?`,
       Number(exactNum),
     )
@@ -830,7 +866,9 @@ export async function listUnifiedIndex(db, query = "") {
     if (terms.length) {
       const unique = terms.sort((a, b) => b.length - a.length)
       linearRows = await safeAll(io,
-        `SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+        `SELECT number, uuid, status, archived,
+           json_extract(payload,'$.assignee') AS assignee,
+           COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
          FROM tickets WHERE ${published}
            AND NOT EXISTS (
              SELECT 1 FROM json_each(?) AS term
@@ -842,7 +880,9 @@ export async function listUnifiedIndex(db, query = "") {
     }
   } else {
     linearRows = await safeAll(io,
-      `SELECT number, uuid, status, archived, COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+      `SELECT number, uuid, status, archived,
+         json_extract(payload,'$.assignee') AS assignee,
+         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
        FROM tickets WHERE ${published} ORDER BY number DESC`,
     )
   }

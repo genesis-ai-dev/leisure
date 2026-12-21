@@ -1,12 +1,12 @@
 import { auth } from "./deployment.mjs"
 import {
   enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
-  loadOrgState, rolloverExpiredCycles,
+  listStatuses, loadOrgState, resolvePerson, rolloverExpiredCycles,
 } from "./organize.mjs"
 import {
   addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
   fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
-  STATUSES, updateLocalTicket,
+  updateLocalTicket,
 } from "./tickets.mjs"
 
 const MAX_BODY = 131072
@@ -136,7 +136,9 @@ async function handleListIssues(db, searchParams) {
       if (project && String(t.project ?? "").trim().toLowerCase() !== project.toLowerCase()) return false
       if (assignee) {
         if (assignee.toLowerCase() === "none") return !t.assignee
-        if (String(t.assignee ?? "").trim().toLowerCase() !== assignee.toLowerCase()) return false
+        const wanted = resolvePerson(org, assignee)?.username ?? assignee.replace(/^@+/u, "").trim()
+        const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
+        if (actual.toLowerCase() !== wanted.toLowerCase()) return false
       }
       return true
     })
@@ -251,8 +253,16 @@ export default {
       }
 
       if (pathname === "/v1/statuses") {
-        if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
-        return reply({ statuses: STATUSES })
+        if (request.method === "GET") {
+          const items = await listStatuses(db)
+          return reply({ statuses: items.map(s => s.name), items })
+        }
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request)
+          if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+          return reply(await handleOrgAction(db, "/statuses", parsed.data))
+        }
+        return reply({ error: "Method not allowed" }, 405)
       }
 
       if (pathname === "/v1/projects") {
@@ -260,8 +270,8 @@ export default {
         return reply({ projects: await listProjects(db) })
       }
 
-      if (["/v1/cycles", "/v1/folders", "/v1/tags"].includes(pathname)) {
-        const key = pathname.slice(4) // cycles | folders | tags
+      if (["/v1/cycles", "/v1/folders", "/v1/tags", "/v1/people"].includes(pathname)) {
+        const key = pathname.slice(4) // cycles | folders | tags | people
         if (request.method === "GET") {
           await rolloverExpiredCycles(db)
           const org = await loadOrgState(db)

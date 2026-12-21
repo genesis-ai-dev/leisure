@@ -1,16 +1,27 @@
-// Shared organization logic for Cycles, Folders and unified Tags.
+// Shared organization logic for Statuses, People, Cycles, Folders and unified Tags.
 // Zero Node-only imports so the same module runs in Node.js and Cloudflare Workers.
-import { pageOf } from "./page.mjs"
+import { DEFAULT_STATUSES, pageOf } from "./page.mjs"
 import {
   addLocalComment, createLocalTicket, deleteLocalTicket, updateLocalTicket,
 } from "./tickets.mjs"
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
-const DONE_STATUSES = new Set(["Deployed", "Done"])
-const IN_PROGRESS_STATUSES = new Set([
-  "Dispatched", "Fixed", "Ready for QA", "Awaiting Deployment",
-])
-const TERMINAL_STATUSES = new Set(["Deployed", "Done", "Canceled", "Duplicate"])
+export const STATUS_CATEGORIES = ["triage", "backlog", "todo", "in_progress", "done", "canceled"]
+const DEFAULT_CATEGORY_BY_NAME = new Map(
+  DEFAULT_STATUSES.map(s => [s.name.toLowerCase(), s.category]),
+)
+const CATEGORY_DEFAULT_COLOR = {
+  triage: "slate",
+  backlog: "slate",
+  todo: "slate",
+  in_progress: "amber",
+  done: "pine",
+  canceled: "slate",
+}
+const RESERVED_STATUS_NAMES = new Set(["all tickets", "archived"])
+const RESERVED_USERNAMES = new Set(["none", "unassigned"])
+const DATA_AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
+const MAX_AVATAR_DATA = 64000
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 // eslint-disable-next-line no-control-regex -- Strip control characters from user input.
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/gu
@@ -61,6 +72,88 @@ export function cleanTagName(value) {
   return text
 }
 
+export function cleanStatusName(value) {
+  if (typeof value !== "string") throw orgError("Status name is required")
+  const text = value.replace(CONTROL_RE, " ").replace(/\s+/gu, " ").trim()
+  if (!text) throw orgError("Status name is required")
+  if (text.length > 48) throw orgError("Status name must be at most 48 characters")
+  if (RESERVED_STATUS_NAMES.has(text.toLowerCase())) {
+    throw orgError(`"${text}" is reserved`)
+  }
+  return text
+}
+
+function cleanStatusCategory(value, fallback = "todo") {
+  if (value == null || value === "") return fallback
+  if (typeof value !== "string" || !STATUS_CATEGORIES.includes(value)) {
+    throw orgError(`Category must be one of: ${STATUS_CATEGORIES.join(", ")}`)
+  }
+  return value
+}
+
+export function cleanUsername(value) {
+  if (typeof value !== "string") throw orgError("Username is required")
+  const text = value.replace(CONTROL_RE, " ").replace(/\s+/gu, " ").trim().replace(/^@+/u, "").trim()
+  if (!text) throw orgError("Username is required")
+  if (text.length > 48) throw orgError("Username must be at most 48 characters")
+  if (RESERVED_USERNAMES.has(text.toLowerCase())) {
+    throw orgError(`"${text}" is reserved`)
+  }
+  return text
+}
+
+function cleanEmail(value) {
+  if (value == null || value === "") return ""
+  if (typeof value !== "string") throw orgError("Invalid email")
+  const text = value.replace(CONTROL_RE, "").trim()
+  if (!text) return ""
+  if (text.length > 120) throw orgError("Email must be at most 120 characters")
+  if (/\s/u.test(text)) throw orgError("Email must not contain spaces")
+  return text
+}
+
+function cleanAvatar(value) {
+  if (value == null || value === "") return ""
+  if (typeof value !== "string") throw orgError("Invalid avatar")
+  const text = value.trim()
+  if (!text) return ""
+  if (text.startsWith("data:")) {
+    if (text.length > MAX_AVATAR_DATA || !DATA_AVATAR_RE.test(text)) {
+      throw orgError("Avatar image must be a PNG, JPEG, or WebP upload under 48 KB")
+    }
+    return text
+  }
+  if (text.length > 2048) throw orgError("Avatar URL must be at most 2048 characters")
+  let parsed
+  try {
+    parsed = new URL(text)
+  } catch {
+    throw orgError("Avatar must be an uploaded image or an https:// URL")
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw orgError("Avatar URL must use https:// without credentials")
+  }
+  return parsed.href
+}
+
+function statusCategoryFor(name, statusByKey) {
+  const key = String(name ?? "").toLowerCase()
+  return statusByKey?.get(key)?.category ?? DEFAULT_CATEGORY_BY_NAME.get(key) ?? null
+}
+
+function isDoneStatus(name, statusByKey) {
+  return statusCategoryFor(name, statusByKey) === "done"
+}
+
+function isInProgressStatus(name, statusByKey) {
+  return statusCategoryFor(name, statusByKey) === "in_progress"
+}
+
+function isTerminalStatus(name, statusByKey) {
+  const cat = statusCategoryFor(name, statusByKey)
+  return cat === "done" || cat === "canceled"
+}
+
 export function todayISO(now = Date.now()) {
   return new Date(now).toISOString().slice(0, 10)
 }
@@ -100,6 +193,36 @@ function formatTagRow(row) {
     color: row.color || "slate",
     createdAt: row.created_at,
   }
+}
+
+function formatStatusRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category || "todo",
+    color: row.color || CATEGORY_DEFAULT_COLOR[row.category] || "slate",
+    position: Number(row.position ?? 0),
+    createdAt: row.created_at ?? null,
+  }
+}
+
+function formatPersonRow(row) {
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name ?? "",
+    email: row.email ?? "",
+    avatar: row.avatar ?? "",
+    color: row.color || "pine",
+    createdAt: row.created_at ?? null,
+  }
+}
+
+async function loadStatusMap(io) {
+  const rows = await safeAll(io,
+    "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  const list = rows.length ? rows.map(formatStatusRow) : DEFAULT_STATUSES.map(s => ({ ...s, createdAt: null }))
+  return new Map(list.map(s => [s.name.toLowerCase(), s]))
 }
 
 function adapter(db) {
@@ -209,11 +332,12 @@ export async function planExpiredRollover(db, now = Date.now()) {
     ...localAssigned,
     ...linearAssigned.filter(r => !localUuids.has(r.uuid)),
   ]
+  const statusByKey = await loadStatusMap(io)
   const moves = []
   const summary = new Map()
   for (const row of assigned) {
     const pair = targetBySource.get(row.cycle_id)
-    if (!pair || row.archived || TERMINAL_STATUSES.has(row.status)) continue
+    if (!pair || row.archived || isTerminalStatus(row.status, statusByKey)) continue
     moves.push({ uuid: row.uuid, fromId: pair.from.id, toId: pair.to.id })
     let entry = summary.get(pair.from.id)
     if (!entry) {
@@ -333,8 +457,9 @@ export async function rolloverCycle(db, { fromId, toId }, now = Date.now()) {
      WHERE tc.cycle_id = ?`,
     sourceId,
   )
+  const statusByKey = await loadStatusMap(io)
   const rows = [...linearRows, ...localRows]
-  const incomplete = rows.filter(row => !row.archived && !TERMINAL_STATUSES.has(row.status))
+  const incomplete = rows.filter(row => !row.archived && !isTerminalStatus(row.status, statusByKey))
   const assignedAt = new Date(now).toISOString()
   for (const row of incomplete) {
     await io.run(
@@ -477,6 +602,256 @@ export async function deleteTag(db, name) {
   return { name: existing?.name ?? cleanName, deleted: true }
 }
 
+async function ensureStatusesSeeded(io, now = Date.now()) {
+  const countRow = await io.first("SELECT COUNT(*) AS n FROM statuses")
+  if (Number(countRow?.n ?? 0) > 0) return
+  const createdAt = new Date(now).toISOString()
+  for (const s of DEFAULT_STATUSES) {
+    await io.run(
+      "INSERT OR IGNORE INTO statuses (id,name,category,color,position,created_at) VALUES (?,?,?,?,?,?)",
+      s.id, s.name, s.category, s.color, s.position, createdAt,
+    )
+  }
+}
+
+export async function listStatuses(db) {
+  const io = adapter(db)
+  const rows = await safeAll(io,
+    "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  if (!rows.length) return DEFAULT_STATUSES.map(s => ({ ...s, createdAt: null }))
+  return rows.map(formatStatusRow)
+}
+
+export async function createStatus(db, input, now = Date.now()) {
+  const io = adapter(db)
+  await ensureStatusesSeeded(io, now)
+  const name = cleanStatusName(input?.name)
+  const category = cleanStatusCategory(input?.category, "todo")
+  const color = cleanColor(input?.color, CATEGORY_DEFAULT_COLOR[category] || "slate")
+  const clash = await io.first("SELECT id FROM statuses WHERE name=? COLLATE NOCASE", name)
+  if (clash) throw orgError("A status with that name already exists", 409)
+  const nextPos = await io.first("SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM statuses")
+  const position = Number.isInteger(input?.position) && input.position >= 0
+    ? input.position : Number(nextPos?.pos ?? 0)
+  const id = globalThis.crypto.randomUUID()
+  const createdAt = new Date(now).toISOString()
+  await io.run(
+    "INSERT INTO statuses (id,name,category,color,position,created_at) VALUES (?,?,?,?,?,?)",
+    id, name, category, color, position, createdAt,
+  )
+  return formatStatusRow({ id, name, category, color, position, created_at: createdAt })
+}
+
+export async function updateStatus(db, input, now = Date.now()) {
+  const io = adapter(db)
+  await ensureStatusesSeeded(io, now)
+  const idRef = cleanText(input?.id, 64, "Status ID", false)
+  const nameRef = cleanText(input?.originalName ?? (!idRef ? input?.name : ""), 48, "Status", false)
+  const existing = idRef
+    ? await io.first("SELECT id,name,category,color,position,created_at FROM statuses WHERE id=?", idRef)
+    : nameRef
+      ? await io.first("SELECT id,name,category,color,position,created_at FROM statuses WHERE name=? COLLATE NOCASE", nameRef)
+      : null
+  if (!existing) throw orgError("Status not found", 404)
+  const name = input?.newName !== undefined
+    ? cleanStatusName(input.newName)
+    : input?.name !== undefined
+      ? cleanStatusName(input.name)
+      : existing.name
+  const category = input?.category !== undefined
+    ? cleanStatusCategory(input.category, existing.category) : existing.category
+  const color = input?.color !== undefined
+    ? cleanColor(input.color, existing.color) : existing.color
+  const position = Number.isInteger(input?.position) && input.position >= 0
+    ? input.position : existing.position
+  const clash = await io.first(
+    "SELECT id FROM statuses WHERE name=? COLLATE NOCASE AND id<>?", name, existing.id)
+  if (clash) throw orgError("A status with that name already exists", 409)
+  await io.run(
+    "UPDATE statuses SET name=?, category=?, color=?, position=? WHERE id=?",
+    name, category, color, position, existing.id,
+  )
+  if (name !== existing.name) {
+    const affected = await safeAll(io,
+      "SELECT uuid, payload FROM local_tickets WHERE status=? COLLATE NOCASE", existing.name)
+    for (const row of affected) {
+      const parsed = JSON.parse(row.payload)
+      parsed.status = name
+      await io.run("UPDATE local_tickets SET status=?, payload=? WHERE uuid=?",
+        name, JSON.stringify(parsed), row.uuid)
+    }
+  }
+  return formatStatusRow({ ...existing, name, category, color, position })
+}
+
+export async function reorderStatuses(db, input, now = Date.now()) {
+  const io = adapter(db)
+  await ensureStatusesSeeded(io, now)
+  const current = await io.all(
+    "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  let orderedIds
+  if (Array.isArray(input?.ids) && input.ids.length) {
+    const known = new Set(current.map(r => r.id))
+    const seen = new Set()
+    orderedIds = []
+    for (const rawId of input.ids) {
+      if (typeof rawId !== "string" || !known.has(rawId) || seen.has(rawId)) continue
+      seen.add(rawId)
+      orderedIds.push(rawId)
+    }
+    for (const row of current) {
+      if (!seen.has(row.id)) orderedIds.push(row.id)
+    }
+  } else {
+    const id = cleanText(input?.id, 64, "Status ID", true)
+    const dir = input?.direction
+    if (!["up", "down"].includes(dir)) throw orgError("Direction must be up or down")
+    orderedIds = current.map(r => r.id)
+    const idx = orderedIds.indexOf(id)
+    if (idx < 0) throw orgError("Status not found", 404)
+    const target = dir === "up" ? idx - 1 : idx + 1
+    if (target >= 0 && target < orderedIds.length) {
+      ;[orderedIds[idx], orderedIds[target]] = [orderedIds[target], orderedIds[idx]]
+    }
+  }
+  for (let i = 0; i < orderedIds.length; i++) {
+    await io.run("UPDATE statuses SET position=? WHERE id=?", i, orderedIds[i])
+  }
+  return await listStatuses(db)
+}
+
+export async function deleteStatus(db, input, now = Date.now()) {
+  const io = adapter(db)
+  await ensureStatusesSeeded(io, now)
+  const idRef = typeof input === "string" ? cleanText(input, 64, "Status ID", true)
+    : cleanText(input?.id, 64, "Status ID", false)
+  const nameRef = typeof input === "object" && input ? cleanText(input.name, 48, "Status name", false) : ""
+  const existing = idRef
+    ? await io.first("SELECT id,name FROM statuses WHERE id=?", idRef)
+    : nameRef
+      ? await io.first("SELECT id,name FROM statuses WHERE name=? COLLATE NOCASE", nameRef)
+      : null
+  if (!existing) throw orgError("Status not found", 404)
+  const total = await io.first("SELECT COUNT(*) AS n FROM statuses")
+  if (Number(total?.n ?? 0) <= 1) {
+    throw orgError("At least one status is required")
+  }
+  const reassignTo = typeof input === "object" && input?.reassignTo
+    ? cleanText(input.reassignTo, 48, "Reassign status", false) : ""
+  if (reassignTo) {
+    const target = await io.first(
+      "SELECT id,name FROM statuses WHERE (id=? OR name=? COLLATE NOCASE) AND id<>?",
+      reassignTo, reassignTo, existing.id,
+    )
+    if (!target) throw orgError("Target status not found", 404)
+    const affected = await safeAll(io,
+      "SELECT uuid, payload FROM local_tickets WHERE status=? COLLATE NOCASE", existing.name)
+    for (const row of affected) {
+      const parsed = JSON.parse(row.payload)
+      parsed.status = target.name
+      await io.run("UPDATE local_tickets SET status=?, payload=? WHERE uuid=?",
+        target.name, JSON.stringify(parsed), row.uuid)
+    }
+  }
+  await io.run("DELETE FROM statuses WHERE id=?", existing.id)
+  const remaining = await io.all(
+    "SELECT id FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  for (let i = 0; i < remaining.length; i++) {
+    await io.run("UPDATE statuses SET position=? WHERE id=?", i, remaining[i].id)
+  }
+  return { id: existing.id, name: existing.name, deleted: true }
+}
+
+export async function listPeople(db) {
+  const io = adapter(db)
+  const rows = await safeAll(io,
+    "SELECT id,username,display_name,email,avatar,color,created_at FROM people ORDER BY username COLLATE NOCASE ASC")
+  return rows.map(formatPersonRow)
+}
+
+export async function createPerson(db, input, now = Date.now()) {
+  const io = adapter(db)
+  const username = cleanUsername(input?.username)
+  const displayName = cleanText(input?.displayName, 80, "Display name", false)
+  const email = cleanEmail(input?.email)
+  const avatar = cleanAvatar(input?.avatar)
+  const color = cleanColor(input?.color, "pine")
+  const clash = await io.first("SELECT id FROM people WHERE username=? COLLATE NOCASE", username)
+  if (clash) throw orgError("A person with that username already exists", 409)
+  const id = globalThis.crypto.randomUUID()
+  const createdAt = new Date(now).toISOString()
+  await io.run(
+    "INSERT INTO people (id,username,display_name,email,avatar,color,created_at) VALUES (?,?,?,?,?,?,?)",
+    id, username, displayName, email, avatar, color, createdAt,
+  )
+  return formatPersonRow({
+    id, username, display_name: displayName, email, avatar, color, created_at: createdAt,
+  })
+}
+
+export async function updatePerson(db, input) {
+  const io = adapter(db)
+  const id = cleanText(input?.id, 64, "Person ID", true)
+  const existing = await io.first(
+    "SELECT id,username,display_name,email,avatar,color,created_at FROM people WHERE id=?", id)
+  if (!existing) throw orgError("Person not found", 404)
+  const username = input?.username !== undefined
+    ? cleanUsername(input.username) : existing.username
+  const displayName = input?.displayName !== undefined
+    ? cleanText(input.displayName, 80, "Display name", false) : existing.display_name
+  const email = input?.email !== undefined ? cleanEmail(input.email) : existing.email
+  const avatar = input?.avatar !== undefined ? cleanAvatar(input.avatar) : existing.avatar
+  const color = input?.color !== undefined
+    ? cleanColor(input.color, existing.color) : existing.color
+  const clash = await io.first(
+    "SELECT id FROM people WHERE username=? COLLATE NOCASE AND id<>?", username, id)
+  if (clash) throw orgError("A person with that username already exists", 409)
+  await io.run(
+    "UPDATE people SET username=?, display_name=?, email=?, avatar=?, color=? WHERE id=?",
+    username, displayName, email, avatar, color, id,
+  )
+  if (username !== existing.username) {
+    const affected = await safeAll(io,
+      "SELECT uuid, payload FROM local_tickets WHERE json_extract(payload,'$.assignee')=? COLLATE NOCASE",
+      existing.username,
+    )
+    for (const row of affected) {
+      const parsed = JSON.parse(row.payload)
+      parsed.assignee = username
+      await io.run("UPDATE local_tickets SET payload=? WHERE uuid=?",
+        JSON.stringify(parsed), row.uuid)
+    }
+  }
+  return formatPersonRow({
+    ...existing, username, display_name: displayName, email, avatar, color,
+  })
+}
+
+export async function deletePerson(db, id) {
+  const io = adapter(db)
+  const cleanId = cleanText(id, 64, "Person ID", true)
+  const existing = await io.first("SELECT id,username FROM people WHERE id=?", cleanId)
+  if (!existing) throw orgError("Person not found", 404)
+  await io.run("DELETE FROM people WHERE id=?", cleanId)
+  return { id: existing.id, username: existing.username, deleted: true }
+}
+
+export function resolvePerson(org, ref) {
+  if (!org || ref == null) return null
+  const raw = typeof ref === "object"
+    ? String(ref.username ?? ref.name ?? ref.displayName ?? ref.email ?? "")
+    : String(ref)
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const stripped = trimmed.startsWith("@") && trimmed.length > 1 ? trimmed.slice(1).trim() : trimmed
+  const key = stripped.toLowerCase()
+  const rawKey = trimmed.toLowerCase()
+  return org.personByUsername?.get(key)
+    ?? org.personByEmail?.get(rawKey)
+    ?? org.personByDisplayName?.get(rawKey)
+    ?? null
+}
+
 export async function resolveTicketUuid(db, ref) {
   if (typeof ref !== "string" || !ref.trim()) throw orgError("Ticket ID is required")
   const io = adapter(db)
@@ -581,6 +956,8 @@ export async function loadOrgState(db, today = todayISO()) {
     "SELECT uuid,cycle_id FROM ticket_cycles",
     "SELECT uuid,folder_id FROM ticket_folders",
     "SELECT uuid,tag FROM ticket_tags",
+    "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC",
+    "SELECT id,username,display_name,email,avatar,color,created_at FROM people ORDER BY username COLLATE NOCASE ASC",
   ]
   let loaded
   try {
@@ -589,13 +966,30 @@ export async function loadOrgState(db, today = todayISO()) {
     if (!/no such table/i.test(err?.message ?? "")) throw err
     loaded = await Promise.all(queries.map(sql => safeAll(io, sql)))
   }
-  const [cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw] = loaded
+  const [cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw, statusesRaw, peopleRaw] = loaded
   const cycles = sortCycles(cyclesRaw.map(row => formatCycleRow(row, today)))
   const folders = foldersRaw.map(formatFolderRow)
   const tags = tagsRaw.map(formatTagRow)
+  const statuses = statusesRaw.length
+    ? statusesRaw.map(formatStatusRow)
+    : DEFAULT_STATUSES.map(s => ({ ...s, createdAt: null }))
+  const people = peopleRaw.map(formatPersonRow)
   const cycleById = new Map(cycles.map(c => [c.id, c]))
   const folderById = new Map(folders.map(f => [f.id, f]))
   const tagByKey = new Map(tags.map(t => [t.name.toLowerCase(), t]))
+  const statusByKey = new Map(statuses.map(s => [s.name.toLowerCase(), s]))
+  const personById = new Map(people.map(p => [p.id, p]))
+  const personByUsername = new Map(people.map(p => [p.username.toLowerCase(), p]))
+  const personByEmail = new Map()
+  const personByDisplayName = new Map()
+  for (const p of people) {
+    if (p.email && !personByEmail.has(p.email.toLowerCase())) {
+      personByEmail.set(p.email.toLowerCase(), p)
+    }
+    if (p.displayName && !personByDisplayName.has(p.displayName.toLowerCase())) {
+      personByDisplayName.set(p.displayName.toLowerCase(), p)
+    }
+  }
   const ticketCycle = new Map()
   for (const row of tcRaw) {
     if (cycleById.has(row.cycle_id)) ticketCycle.set(row.uuid, row.cycle_id)
@@ -613,7 +1007,12 @@ export async function loadOrgState(db, today = todayISO()) {
     }
     list.push(row.tag)
   }
-  return { cycles, folders, tags, cycleById, folderById, tagByKey, ticketCycle, ticketFolder, ticketTags }
+  return {
+    cycles, folders, tags, statuses, people,
+    cycleById, folderById, tagByKey, statusByKey,
+    personById, personByUsername, personByEmail, personByDisplayName,
+    ticketCycle, ticketFolder, ticketTags,
+  }
 }
 
 export function effectiveTags(linearLabels, customTags, tagByKey) {
@@ -640,13 +1039,25 @@ export function effectiveTags(linearLabels, customTags, tagByKey) {
   return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
 }
 
+function compactPerson(person) {
+  if (!person) return null
+  return {
+    id: person.id,
+    username: person.username,
+    displayName: person.displayName,
+    avatar: person.avatar,
+    color: person.color,
+  }
+}
+
 export function enrichTicket(ticket, org) {
   const cycleId = org.ticketCycle.get(ticket.uuid) ?? null
   const folderId = org.ticketFolder.get(ticket.uuid) ?? null
   const cycle = cycleId ? org.cycleById.get(cycleId) ?? null : null
   const folder = folderId ? org.folderById.get(folderId) ?? null : null
   const tags = effectiveTags(ticket.labels, org.ticketTags.get(ticket.uuid), org.tagByKey)
-  return { ...ticket, cycle, folder, tags }
+  const assigneePerson = compactPerson(resolvePerson(org, ticket.assignee))
+  return { ...ticket, cycle, folder, tags, assigneePerson }
 }
 
 export function summarizeRow(row, org) {
@@ -655,6 +1066,7 @@ export function summarizeRow(row, org) {
   const cycle = cycleId ? org.cycleById.get(cycleId) : null
   const folder = folderId ? org.folderById.get(folderId) : null
   const tags = effectiveTags(row.labels, org.ticketTags.get(row.uuid), org.tagByKey)
+  const assigneePerson = compactPerson(resolvePerson(org, row.assignee))
   return {
     id: row.id,
     title: row.title,
@@ -662,6 +1074,7 @@ export function summarizeRow(row, org) {
     archivedAt: row.archivedAt,
     updatedAt: row.updatedAt,
     assignee: row.assignee,
+    assigneePerson,
     ...(row.source === "leisure" ? { source: "leisure" } : {}),
     cycleId,
     cycleNumber: cycle?.number ?? null,
@@ -703,19 +1116,32 @@ export function normalizeTagFilter(tags) {
 }
 
 export function filterAndPage(items, org, {
-  lane = "All tickets", cycleId = "", folderId = "", tags = [], tagMode = "all", offset = 0,
+  lane = "All tickets", cycleId = "", folderId = "", tags = [], tagMode = "all", assignee = "", offset = 0,
 } = {}) {
   if (typeof cycleId !== "string" || cycleId.length > 64) throw orgError("Invalid cycle filter")
   if (typeof folderId !== "string" || folderId.length > 64) throw orgError("Invalid folder filter")
+  if (typeof assignee !== "string" || assignee.length > 100) throw orgError("Invalid assignee filter")
   if (!["all", "any"].includes(tagMode)) throw orgError("Invalid tag filter mode")
   const tagKeys = normalizeTagFilter(tags)
+  const assigneeFilter = assignee.trim()
+  const assigneeTargetPerson = assigneeFilter && assigneeFilter.toLowerCase() !== "none"
+    ? resolvePerson(org, assigneeFilter) : null
+  const assigneeTargetKey = assigneeTargetPerson
+    ? assigneeTargetPerson.username.toLowerCase()
+    : assigneeFilter.replace(/^@+/u, "").trim().toLowerCase()
 
+  const statusList = org.statuses?.length ? org.statuses : DEFAULT_STATUSES
+  const statusByKey = org.statusByKey ?? new Map(statusList.map(s => [s.name.toLowerCase(), s]))
+  const statusCounts = new Map(statusList.map(s => [s.name.toLowerCase(), 0]))
   const cycleStats = new Map(org.cycles.map(c => [c.id, { total: 0, completed: 0, inProgress: 0, incomplete: 0 }]))
   const folderCounts = new Map(org.folders.map(f => [f.id, 0]))
   const tagCounts = new Map(org.tags.map(t => [t.name.toLowerCase(), {
     name: t.name, color: t.color, count: 0, defined: true, linearCount: 0, customCount: 0,
   }]))
-  let unassignedCycle = 0, unassignedFolder = 0
+  const peopleCounts = new Map((org.people ?? []).map(p => [p.username.toLowerCase(), {
+    ...p, count: 0, defined: true,
+  }]))
+  let unassignedCycle = 0, unassignedFolder = 0, unassignedAssignee = 0
 
   const matched = []
   for (const item of items) {
@@ -723,20 +1149,47 @@ export function filterAndPage(items, org, {
     const itemFolder = org.ticketFolder.get(item.uuid) ?? null
     const labels = parseLabels(item.labels)
     const itemTags = effectiveTags(labels, org.ticketTags.get(item.uuid), org.tagByKey)
+    const rawAssignee = typeof item.assignee === "string" ? item.assignee.trim() : ""
+    const itemPerson = resolvePerson(org, rawAssignee)
+    const itemAssigneeKey = itemPerson ? itemPerson.username.toLowerCase() : rawAssignee.toLowerCase()
+
+    if (!item.archived) {
+      const sKey = String(item.status ?? "").toLowerCase()
+      if (statusCounts.has(sKey)) statusCounts.set(sKey, statusCounts.get(sKey) + 1)
+    }
 
     if (itemCycle) {
       const stats = cycleStats.get(itemCycle)
       if (stats) {
         stats.total++
-        if (!item.archived && DONE_STATUSES.has(item.status)) stats.completed++
-        else if (!item.archived && IN_PROGRESS_STATUSES.has(item.status)) stats.inProgress++
-        if (!item.archived && !TERMINAL_STATUSES.has(item.status)) stats.incomplete++
+        if (!item.archived && isDoneStatus(item.status, statusByKey)) stats.completed++
+        else if (!item.archived && isInProgressStatus(item.status, statusByKey)) stats.inProgress++
+        if (!item.archived && !isTerminalStatus(item.status, statusByKey)) stats.incomplete++
       }
     } else unassignedCycle++
 
     if (itemFolder) {
       folderCounts.set(itemFolder, (folderCounts.get(itemFolder) ?? 0) + 1)
     } else unassignedFolder++
+
+    if (itemAssigneeKey) {
+      let pEntry = peopleCounts.get(itemAssigneeKey)
+      if (!pEntry) {
+        pEntry = {
+          id: null,
+          username: rawAssignee,
+          displayName: "",
+          email: "",
+          avatar: "",
+          color: "slate",
+          createdAt: null,
+          count: 0,
+          defined: false,
+        }
+        peopleCounts.set(itemAssigneeKey, pEntry)
+      }
+      pEntry.count++
+    } else unassignedAssignee++
 
     for (const tag of itemTags) {
       const key = tag.name.toLowerCase()
@@ -759,6 +1212,13 @@ export function filterAndPage(items, org, {
     if (folderId) {
       if (folderId === "none" ? itemFolder !== null : itemFolder !== folderId) continue
     }
+    if (assigneeFilter) {
+      if (assigneeFilter.toLowerCase() === "none") {
+        if (itemAssigneeKey) continue
+      } else if (itemAssigneeKey !== assigneeTargetKey) {
+        continue
+      }
+    }
     if (tagKeys.length) {
       const present = new Set(itemTags.map(t => t.name.toLowerCase()))
       const ok = tagMode === "any"
@@ -769,7 +1229,14 @@ export function filterAndPage(items, org, {
     matched.push(item)
   }
 
-  const page = pageOf(matched, lane, offset)
+  const page = pageOf(matched, lane, offset, statusList.map(s => s.name))
+  const statuses = statusList.map(s => ({
+    ...s,
+    count: statusCounts.get(s.name.toLowerCase()) ?? 0,
+  }))
+  const people = [...peopleCounts.values()].sort((a, b) =>
+    Number(b.defined) - Number(a.defined) ||
+    a.username.localeCompare(b.username, "en", { sensitivity: "base" }))
   const cycles = org.cycles.map(c => {
     const stats = cycleStats.get(c.id) ?? { total: 0, completed: 0, inProgress: 0, incomplete: 0 }
     return {
@@ -795,10 +1262,12 @@ export function filterAndPage(items, org, {
 
   return {
     ...page,
+    statuses,
+    people,
     cycles,
     folders,
     tags: tagList,
-    unassigned: { cycle: unassignedCycle, folder: unassignedFolder },
+    unassigned: { cycle: unassignedCycle, folder: unassignedFolder, assignee: unassignedAssignee },
   }
 }
 
@@ -848,6 +1317,21 @@ export async function handleOrgAction(db, path, data) {
         case "update": return await updateTag(db, data)
         case "delete": return await deleteTag(db, data.name)
         default: throw orgError("Unknown tag action")
+      }
+    case "/statuses":
+      switch (action) {
+        case "create": return await createStatus(db, data)
+        case "update": return await updateStatus(db, data)
+        case "reorder": return await reorderStatuses(db, data)
+        case "delete": return await deleteStatus(db, data)
+        default: throw orgError("Unknown status action")
+      }
+    case "/people":
+      switch (action) {
+        case "create": return await createPerson(db, data)
+        case "update": return await updatePerson(db, data)
+        case "delete": return await deletePerson(db, data.id)
+        default: throw orgError("Unknown person action")
       }
     case "/ticket":
       switch (action) {
