@@ -549,10 +549,25 @@ export async function addTicketTag(db, ref, tagName, color, now = Date.now()) {
   return { uuid, tag: canonical }
 }
 
-export async function removeTicketTag(db, ref, tagName) {
+export async function removeTicketTag(db, ref, tagName, now = Date.now()) {
   const io = adapter(db)
   const uuid = await resolveTicketUuid(db, ref)
   const cleaned = cleanTagName(tagName)
+  const local = await safeAll(io, "SELECT uuid FROM local_tickets WHERE uuid=?", uuid)
+  if (!local.length) {
+    const mirrored = await io.first(
+      "SELECT json_extract(payload,'$.labels') AS labels FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND uuid=?",
+      uuid,
+    )
+    const labels = parseLabels(mirrored?.labels)
+    const hasMirroredLabel = labels.some(
+      label => typeof label === "string" && label.trim().toLowerCase() === cleaned.toLowerCase(),
+    )
+    if (hasMirroredLabel) {
+      await updateLocalTicket(db, { uuid, removeTags: [cleaned] }, now)
+      return { uuid, tag: cleaned, removed: true }
+    }
+  }
   await io.run("DELETE FROM ticket_tags WHERE uuid=? AND tag=? COLLATE NOCASE", uuid, cleaned)
   return { uuid, tag: cleaned, removed: true }
 }
