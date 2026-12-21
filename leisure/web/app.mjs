@@ -1,7 +1,7 @@
 import { site } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 import {
-  STATUSES, renderContextBar, renderCycles, renderDetail, renderFilterBar,
+  STATUSES, priorityValue, renderContextBar, renderCycles, renderDetail, renderFilterBar,
   renderFolders, renderLanes, renderList, renderManagePanel, renderSwatches, renderTags,
 } from "./views.mjs"
 
@@ -302,8 +302,7 @@ function openTicketModal(ticket = null) {
     return opt
   }))
 
-  const prioVal = ticket?.priority?.value ?? ticket?.priority ?? 0
-  el("ticket-priority").value = String(Number.isInteger(Number(prioVal)) ? Number(prioVal) : 0)
+  el("ticket-priority").value = String(priorityValue(ticket?.priority))
   el("ticket-assignee").value = ticket?.assignee ?? ""
   el("ticket-project").value = ticket?.project ?? ""
 

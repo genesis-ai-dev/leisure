@@ -15,6 +15,7 @@ import {
   addLocalComment, createLocalTicket, deleteLocalTicket, getLocalTicket,
   localIndexRows, mergeIndexRows, searchLocalIndexRows, updateLocalTicket,
 } from "../leisure/tickets.mjs"
+import { priorityValue } from "../leisure/web/views.mjs"
 import { fixture, site } from "./leisure-dash-fixture.mjs"
 import { sample } from "./leisure-sample.mjs"
 
@@ -247,5 +248,23 @@ describe("Native Leisure tickets (AQU-###)", () => {
     } finally {
       cleanup(dir)
     }
+  })
+
+  it("normalizes object, numeric, and named priority values for the web UI", () => {
+    expect(priorityValue({ value: 0, name: "None" })).toBe(0)
+    expect(priorityValue({ value: 1, name: "Urgent" })).toBe(1)
+    expect(priorityValue({ value: 2, name: "High" })).toBe(2)
+    expect(priorityValue({ value: 3, name: "Medium" })).toBe(3)
+    expect(priorityValue({ value: 4, name: "Low" })).toBe(4)
+    expect(priorityValue({ value: 2 })).toBe(2)
+    expect(priorityValue({ name: "High" })).toBe(2)
+    expect(priorityValue({ value: "", name: "Low" })).toBe(4)
+    expect(priorityValue("Urgent")).toBe(1)
+    expect(priorityValue("3")).toBe(3)
+    expect(priorityValue(4)).toBe(4)
+    expect(priorityValue(null)).toBe(0)
+    expect(priorityValue(undefined)).toBe(0)
+    expect(priorityValue("")).toBe(0)
+    expect(priorityValue(99)).toBe(0)
   })
 })
