@@ -170,6 +170,16 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(enrichTicket(t1, finalOrg).folder).toBeNull()
       // Linear labels remain intact even after custom tags are deleted
       expect(enrichTicket(t1, finalOrg).tags.map(t => t.name)).toEqual(["backend", "HITL"])
+
+      // Removing a tag with both Linear and custom sources promotes the ticket and removes it completely
+      await removeTicketTag(db, "AQU-1", "backend")
+      const afterRemoveBoth = await loadOrgState(db)
+      const localT1 = JSON.parse(db.prepare("SELECT payload FROM local_tickets WHERE number=1").get().payload)
+      expect(enrichTicket(localT1, afterRemoveBoth).tags.map(t => t.name)).toEqual(["HITL"])
+      // Removing the remaining tag leaves the ticket with no tags while other tickets stay intact
+      await removeTicketTag(db, "AQU-1", "HITL")
+      expect(enrichTicket(localT1, await loadOrgState(db)).tags).toEqual([])
+      expect(enrichTicket(t2, await loadOrgState(db)).tags.map(t => t.name)).toEqual(["backend"])
     } finally {
       db.close()
       cleanup(dir)
@@ -209,6 +219,13 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(brief.cycle.id).toBe(cycle.id)
       expect(brief.folder.name).toBe("Platform")
       expect(brief.tags.map(t => t.name)).toEqual(["API", "release-blocker"])
+
+      // Removing a Linear-synced label from AQU-1 via /ticket remove-tag removes it from brief & list
+      expect((await post("/ticket", { action: "remove-tag", id: "AQU-1", tag: "API" })).status).toBe(200)
+      const briefAfterRemove = await (await post("/brief", { id: "AQU-1" })).json()
+      expect(briefAfterRemove.tags.map(t => t.name)).toEqual(["release-blocker"])
+      const listByApi = await (await post("/list", { tags: ["API"] })).json()
+      expect(listByApi.rows).toEqual([])
     } finally {
       server.close()
       db.close()
@@ -242,6 +259,13 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(page.total).toBe(1)
       expect(page.rows[0].id).toBe("AQU-2")
       expect(page.editable).toBe(true)
+
+      // Hosted dashboard can also remove a Linear-synced label directly from a ticket
+      expect((await call("/ticket", {
+        action: "remove-tag", id: "AQU-2", tag: "UI",
+      })).status).toBe(200)
+      const afterRemove = await (await call("/list", { folderId: folder.id })).json()
+      expect(afterRemove.rows[0].tags.map(t => t.name)).toEqual(["shipped"])
     } finally {
       hosted.close()
     }

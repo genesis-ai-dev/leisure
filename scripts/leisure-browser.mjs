@@ -267,6 +267,11 @@ try {
   await expect(page.locator("#status")).toContainText("Deleted AQU-102.")
   await expect(detail.locator(".byline .number")).toHaveText("AQU-101")
 
+  // Remove a Linear-synced tag directly from the ticket's tag list
+  await expect(detail.getByRole("button", { name: "Remove tag LinearSync" })).toBeVisible()
+  await detail.getByRole("button", { name: "Remove tag LinearSync" }).click()
+  await expect(detail.locator(".tag-chip", { hasText: "LinearSync" })).toHaveCount(0)
+
   await page.setViewportSize({ width: 375, height: 740 })
   await page.locator("#list button").first().click()
   await expect(detail.getByRole("heading")).toBeVisible()

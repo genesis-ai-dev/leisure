@@ -654,17 +654,18 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
   if (tagList.length || editable) {
     const chips = tagList.map(tag => {
       const chip = el("span", "tag-chip " + colorClass(tag.color))
-      if (tag.source === "linear") chip.title = "Synced from Linear"
       const filterBtn = el("button", "tag-chip-btn")
       filterBtn.type = "button"
       filterBtn.dataset.filterTag = tag.name
+      if (tag.source === "linear") filterBtn.title = "Synced from Linear"
       filterBtn.append(el("span", "badge-dot"), tag.name)
       chip.append(filterBtn)
-      if (editable && tag.source !== "linear") {
+      if (editable) {
         const remove = el("button", "tag-remove", "×")
         remove.type = "button"
         remove.dataset.removeTag = tag.name
         remove.dataset.ticketId = ticket.id
+        remove.title = "Remove tag " + tag.name
         remove.setAttribute("aria-label", "Remove tag " + tag.name)
         chip.append(remove)
       }
