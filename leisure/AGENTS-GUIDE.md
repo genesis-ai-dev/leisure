@@ -14,9 +14,30 @@ Supply a Bearer token via `LEISURE_TOKEN` or a provisioned device token at
 All tickets — both newly created Leisure tickets and historical mirrored
 `AQU-###` tickets — are readable and editable through Leisure.
 
-## MCP server (`leisure/mcp.mjs`)
+## MCP server (Remote HTTP or Local stdio)
 
-Register `leisure/mcp.mjs` in `.mcp.json` (or your agent's MCP config):
+### Remote Streamable HTTP (recommended — zero local install)
+
+Connect any MCP client directly to the hosted Worker at
+`https://aquilla-leisure.blue-darkness-7674.workers.dev/mcp` using a Bearer
+device token (`Authorization: Bearer leisure_...`):
+
+```json
+{
+  "mcpServers": {
+    "leisure": {
+      "url": "https://aquilla-leisure.blue-darkness-7674.workers.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer <LEISURE_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+### Local stdio (`leisure/mcp.mjs`)
+
+Or register the local stdio server in `.mcp.json` (or your agent's MCP config):
 
 ```json
 {

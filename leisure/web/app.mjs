@@ -22,7 +22,28 @@ const hosted = location.origin === site
 const key = !hosted && (location.hash.slice(1) || sessionStorage.getItem("launch"))
 const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
   new BroadcastChannel("leisure-session") : null
-history.replaceState(null, "", "/")
+
+function parseTicketRoute(pathname = location.pathname, hash = hosted ? location.hash : "") {
+  const fromPath = /^\/(AQU-[1-9]\d{0,9})$/i.exec(pathname)?.[1]
+  if (fromPath) return fromPath.toUpperCase()
+  const fromHash = /^#(AQU-[1-9]\d{0,9})$/i.exec(hash)?.[1]
+  return fromHash ? fromHash.toUpperCase() : ""
+}
+
+function syncTicketUrl(id) {
+  if (!hosted) return
+  const target = id && /^AQU-[1-9]\d{0,9}$/i.test(id) ? "/" + id.toUpperCase() : "/"
+  if (location.pathname !== target || location.hash) {
+    history.replaceState(null, "", target)
+  }
+}
+
+let pendingTicketId = parseTicketRoute(location.pathname, hosted ? location.hash : "")
+if (!hosted) {
+  history.replaceState(null, "", "/")
+} else {
+  syncTicketUrl(pendingTicketId)
+}
 if (key) sessionStorage.setItem("launch", key)
 
 let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
@@ -538,6 +559,7 @@ async function select(id, open = true, {
   }
   if (!id) {
     currentTicket = null
+    if (hosted && signedIn) syncTicketUrl("")
     return renderDetail(null)
   }
   let loadingTimer = null
@@ -550,6 +572,7 @@ async function select(id, open = true, {
     const ticket = await api("brief", { id, digest })
     if (version !== reading) return
     currentTicket = ticket
+    if (hosted && signedIn) syncTicketUrl(ticket.id)
     renderDetail(ticket, detailContext({
       preserveState: silent || sameTicket,
       clearCommentDraft,
@@ -658,7 +681,7 @@ async function load({
     const inRows = rows.some(row => row.id === selected)
     const keepCurrent = silent && Boolean(selected && currentTicket?.id === selected)
     const keep = keepCurrent || ((more || refresh || preserve) && inRows)
-    const id = keep ? selected : rows[0]?.id
+    const id = (!more && pendingTicketId) ? pendingTicketId : (keep ? selected : rows[0]?.id)
     renderList(rows, id, { statuses, people })
     if (silent) listWrap.scrollTop = prevListScroll
     else if (!more) listWrap.scrollTop = 0
@@ -666,7 +689,12 @@ async function load({
     const notice = [statusMessage, rolloverNotice].filter(Boolean).join(" ")
     if (!silent || notice) el("status").textContent = notice
     if (!more) {
-      if (silent) {
+      if (pendingTicketId) {
+        const targetId = pendingTicketId
+        pendingTicketId = ""
+        await select(targetId, true)
+        if (notice && !el("status").textContent) el("status").textContent = notice
+      } else if (silent) {
         const needsBrief = Boolean(id && (refreshDetail || data.rollovers?.length))
         if (needsBrief && id === myTicketId && ticketMutation === myMutation) {
           await select(id, show, { silent: true, clearCommentDraft, clearTagDraft })
@@ -2119,6 +2147,8 @@ el("account").onclick = async () => {
     el("status").textContent = "Reading the offline copy. Run aq open --account to sign in."
   } else if (signedIn) {
     if (hosted) {
+      pendingTicketId = ""
+      syncTicketUrl("")
       signIn("Signing out…")
       el("submit").disabled = true
       try {
@@ -2183,7 +2213,18 @@ if (hosted) {
   el("signin-title").textContent = "Sign in to view tickets"
   el("intro").textContent = "Use your team account. You can browse tickets and organize cycles, folders and tags here."
   el("cancel").hidden = true
-  if (sessions) sessions.onmessage = () => signIn()
+  if (sessions) sessions.onmessage = () => {
+    pendingTicketId = ""
+    syncTicketUrl("")
+    signIn()
+  }
+  window.addEventListener("hashchange", () => {
+    const targetId = parseTicketRoute(location.pathname, location.hash)
+    if (!targetId) return
+    syncTicketUrl(targetId)
+    if (signedIn && digest) void select(targetId, true)
+    else pendingTicketId = targetId
+  })
   window.addEventListener("pagehide", () => {
     clear()
     el("login").reset()
