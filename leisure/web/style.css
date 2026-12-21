@@ -78,11 +78,22 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .team { padding: 20px 12px 10px; color: var(--muted) }
 .team { text-transform: uppercase; font-weight: 650; font-size: 11px; letter-spacing: 1.5px }
 .results, #detail { overflow: auto; overscroll-behavior: contain }
-.org-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e3e8e2 }
-.section-head { justify-content: space-between; padding: 8px 6px 6px 12px }
-.rail-top-head { padding-top: 16px }
+.org-section { margin-top: 8px; padding-top: 6px; border-top: 1px solid #e3e8e2 }
+.section-head { justify-content: space-between; padding: 6px 6px 6px 4px; gap: 4px }
+.rail-top-head { padding-top: 14px }
 .section-head .team { padding: 0 }
-.section-actions { display: inline-flex; align-items: center; gap: 2px }
+.section-toggle {
+  display: inline-flex; align-items: center; gap: 5px; flex: 1; min-width: 0;
+  padding: 3px 6px; border-radius: 6px; color: var(--muted);
+}
+.section-toggle:hover { background: #dfe8e1; color: var(--pine) }
+.section-toggle:hover .team { color: var(--pine) }
+.section-toggle .chevron {
+  width: 13px; height: 13px; stroke-width: 2; flex: none;
+  transition: transform .15s ease;
+}
+.section-toggle[aria-expanded=true] .chevron { transform: rotate(90deg) }
+.section-actions { display: inline-flex; align-items: center; gap: 2px; flex: none }
 .manage-btn {
   padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 550;
   color: var(--muted);
@@ -567,11 +578,14 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
   .rail, .inbox { border-right: 0 }
   .rail { flex-direction: row; padding: 6px; border-bottom: 1px solid var(--rule); gap: 6px; flex: none }
   .rail-scroll { display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden }
+  .rail-section { display: flex; align-items: center; gap: 4px; flex: none }
   #sidebar { display: flex; gap: 2px; flex: none }
   .org-section { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0 0 0 6px; border-top: 0; border-left: 1px solid var(--rule); flex: none }
   .section-head { padding: 0 }
+  .section-toggle { display: none }
   .rail-top-head { display: none }
   .manage-btn { display: none }
+  .section-body[hidden] { display: flex !important }
   .org-list, .tag-cloud { display: flex; flex-wrap: nowrap; gap: 4px; padding: 0 }
   .org-empty { display: none }
   .lane { width: auto; flex: none; padding: 8px 10px }

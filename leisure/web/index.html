@@ -289,53 +289,70 @@
   <main id="workspace">
     <div class="rail">
       <div class="rail-scroll">
-        <div class="section-head rail-top-head">
-          <span class="team">Tickets</span>
-          <span class="section-actions">
-            <button id="manage-statuses" class="manage-btn" data-open-manage="statuses" title="Manage statuses" aria-label="Manage statuses" hidden>Manage</button>
-            <button id="new-status" class="add-btn" title="New status" aria-label="New status" hidden>+</button>
-          </span>
-        </div>
-        <nav id="sidebar" aria-label="Ticket views"></nav>
-        <section class="org-section" aria-labelledby="people-heading">
+        <section class="rail-section" data-rail-section="tickets" aria-labelledby="tickets-heading">
+          <div class="section-head rail-top-head">
+            <button type="button" class="section-toggle" data-toggle-section="tickets" aria-expanded="true" aria-controls="sidebar">
+              <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 6 5-6 5"/></svg>
+              <span id="tickets-heading" class="team">Tickets</span>
+            </button>
+            <span class="section-actions">
+              <button id="manage-statuses" class="manage-btn" data-open-manage="statuses" title="Manage statuses" aria-label="Manage statuses" hidden>Manage</button>
+              <button id="new-status" class="add-btn" title="New status" aria-label="New status" hidden>+</button>
+            </span>
+          </div>
+          <nav id="sidebar" class="section-body" aria-label="Ticket views"></nav>
+        </section>
+        <section class="org-section rail-section" data-rail-section="people" aria-labelledby="people-heading">
           <div class="section-head">
-            <span id="people-heading" class="team">People</span>
+            <button type="button" class="section-toggle" data-toggle-section="people" aria-expanded="false" aria-controls="people-nav">
+              <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 6 5-6 5"/></svg>
+              <span id="people-heading" class="team">People</span>
+            </button>
             <span class="section-actions">
               <button id="manage-people" class="manage-btn" data-open-manage="people" title="Manage people" aria-label="Manage people" hidden>Manage</button>
               <button id="new-person" class="add-btn" title="New person" aria-label="New person" hidden>+</button>
             </span>
           </div>
-          <nav id="people-nav" class="org-list" aria-label="People"></nav>
+          <nav id="people-nav" class="org-list section-body" aria-label="People" hidden></nav>
         </section>
-        <section class="org-section" aria-labelledby="cycles-heading">
+        <section class="org-section rail-section" data-rail-section="cycles" aria-labelledby="cycles-heading">
           <div class="section-head">
-            <span id="cycles-heading" class="team">Cycles</span>
+            <button type="button" class="section-toggle" data-toggle-section="cycles" aria-expanded="false" aria-controls="cycles-nav">
+              <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 6 5-6 5"/></svg>
+              <span id="cycles-heading" class="team">Cycles</span>
+            </button>
             <span class="section-actions">
               <button id="manage-cycles" class="manage-btn" data-open-manage="cycles" title="Manage cycles" aria-label="Manage cycles" hidden>Manage</button>
               <button id="new-cycle" class="add-btn" title="New cycle" aria-label="New cycle" hidden>+</button>
             </span>
           </div>
-          <nav id="cycles-nav" class="org-list" aria-label="Cycles"></nav>
+          <nav id="cycles-nav" class="org-list section-body" aria-label="Cycles" hidden></nav>
         </section>
-        <section class="org-section" aria-labelledby="folders-heading">
+        <section class="org-section rail-section" data-rail-section="folders" aria-labelledby="folders-heading">
           <div class="section-head">
-            <span id="folders-heading" class="team">Folders</span>
+            <button type="button" class="section-toggle" data-toggle-section="folders" aria-expanded="false" aria-controls="folders-nav">
+              <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 6 5-6 5"/></svg>
+              <span id="folders-heading" class="team">Folders</span>
+            </button>
             <span class="section-actions">
               <button id="manage-folders" class="manage-btn" data-open-manage="folders" title="Manage folders" aria-label="Manage folders" hidden>Manage</button>
               <button id="new-folder" class="add-btn" title="New folder" aria-label="New folder" hidden>+</button>
             </span>
           </div>
-          <nav id="folders-nav" class="org-list" aria-label="Folders"></nav>
+          <nav id="folders-nav" class="org-list section-body" aria-label="Folders" hidden></nav>
         </section>
-        <section class="org-section" aria-labelledby="tags-heading">
+        <section class="org-section rail-section" data-rail-section="tags" aria-labelledby="tags-heading">
           <div class="section-head">
-            <span id="tags-heading" class="team">Tags</span>
+            <button type="button" class="section-toggle" data-toggle-section="tags" aria-expanded="false" aria-controls="tags-nav">
+              <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 6 5-6 5"/></svg>
+              <span id="tags-heading" class="team">Tags</span>
+            </button>
             <span class="section-actions">
               <button id="manage-tags" class="manage-btn" data-open-manage="tags" title="Manage tags" aria-label="Manage tags" hidden>Manage</button>
               <button id="new-tag" class="add-btn" title="New tag" aria-label="New tag" hidden>+</button>
             </span>
           </div>
-          <div id="tags-nav" class="tag-cloud" role="group" aria-label="Filter by tags"></div>
+          <div id="tags-nav" class="tag-cloud section-body" role="group" aria-label="Filter by tags" hidden></div>
         </section>
       </div>
       <button id="account">Sign in</button>

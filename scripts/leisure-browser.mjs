@@ -113,6 +113,20 @@ try {
   await page.reload()
   await expect(page.locator("#list button")).toHaveCount(50)
 
+  // Left-hand pane sections start with only Tickets open and all others collapsed
+  await expect(page.locator("[data-toggle-section='tickets']")).toHaveAttribute("aria-expanded", "true")
+  await expect(page.locator("#sidebar")).toBeVisible()
+  for (const [sec, navId] of [
+    ["people", "#people-nav"], ["cycles", "#cycles-nav"], ["folders", "#folders-nav"], ["tags", "#tags-nav"],
+  ]) {
+    await expect(page.locator(`[data-toggle-section='${sec}']`)).toHaveAttribute("aria-expanded", "false")
+    await expect(page.locator(navId)).toBeHidden()
+  }
+  await page.locator("[data-toggle-section='tickets']").click()
+  await expect(page.locator("#sidebar")).toBeHidden()
+  await page.locator("[data-toggle-section='tickets']").click()
+  await expect(page.locator("#sidebar")).toBeVisible()
+
   // Cycles, Folders and unified Tags UI workflow
   await page.getByRole("button", { name: "New cycle" }).click()
   const cycleModal = page.locator("#cycle-dialog")
@@ -160,6 +174,8 @@ try {
   await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
   await page.locator("#folders-nav").getByRole("button", { name: /Platform/ }).click()
   await expect(page.locator("#list button")).toHaveCount(1)
+  await page.locator("[data-toggle-section='tags']").click()
+  await expect(page.locator("#tags-nav")).toBeVisible()
   await page.locator("#tags-nav").getByRole("button", { name: /LinearSync/ }).click()
   await page.locator("#tags-nav").getByRole("button", { name: /urgent/ }).click()
   await expect(page.locator("#filter-bar")).toContainText("Match: All tags")

@@ -39,6 +39,29 @@ const ORG_BUTTON_IDS = [
   "manage-cycles", "manage-folders", "manage-tags",
 ]
 
+const RAIL_SECTIONS = {
+  tickets: "sidebar",
+  people: "people-nav",
+  cycles: "cycles-nav",
+  folders: "folders-nav",
+  tags: "tags-nav",
+}
+
+function setRailSection(name, open) {
+  const bodyId = RAIL_SECTIONS[name]
+  if (!bodyId) return
+  const btn = document.querySelector(`[data-toggle-section="${name}"]`)
+  const body = el(bodyId)
+  if (btn) btn.setAttribute("aria-expanded", String(open))
+  if (body) body.hidden = !open
+}
+
+function resetRailSections() {
+  for (const name of Object.keys(RAIL_SECTIONS)) {
+    setRailSection(name, name === "tickets")
+  }
+}
+
 function detailContext(extra = {}) {
   return {
     statuses, people, cycles, folders, editable,
@@ -179,6 +202,7 @@ function clear() {
   el("more").hidden = true
   el("account").textContent = "Sign in"
   for (const id of ORG_BUTTON_IDS) el(id).hidden = true
+  resetRailSections()
   document.body.dataset.detail = "false"
   renderLanes([], lane, statuses)
   renderPeople([], "")
@@ -698,6 +722,14 @@ for (const id of ["manage-statuses", "manage-people", "manage-cycles", "manage-f
   el(id).onclick = () => openManageModal(el(id).dataset.openManage)
 }
 
+document.querySelector(".rail-scroll").addEventListener("click", event => {
+  const toggle = event.target.closest("[data-toggle-section]")
+  if (!toggle) return
+  const name = toggle.dataset.toggleSection
+  const expanded = toggle.getAttribute("aria-expanded") === "true"
+  setRailSection(name, !expanded)
+})
+
 el("sidebar").onclick = event => {
   const button = event.target.closest("[data-lane]")
   if (!button) return
@@ -1086,6 +1118,7 @@ el("cycle-form").onsubmit = async event => {
       description: el("cycle-desc").value,
     })
     cycleDialog.close()
+    if (!id) setRailSection("cycles", true)
     const rolledMsg = formatRollovers(saved?.rollovers)
     const baseMsg = !id && saved?.name ? `Created cycle #${saved.number} ${saved.name}.`
       : saved?.name ? `Updated cycle #${saved.number} ${saved.name}.` : ""
@@ -1132,6 +1165,7 @@ el("folder-form").onsubmit = async event => {
       color: folderColor,
     })
     folderDialog.close()
+    if (!id) setRailSection("folders", true)
     await load({
       silent: true, preserve: true, refreshDetail: true,
       statusMessage: !id && saved?.name ? `Created folder ${saved.name}.` : "",
@@ -1168,6 +1202,7 @@ el("tag-form").onsubmit = async event => {
           t.toLowerCase() === original.toLowerCase() ? updated.name : t)
       }
       tagDialog.close()
+      setRailSection("tags", true)
       await load({
         silent: true, preserve: true, refreshDetail: true,
         statusMessage: updated?.name ? `Updated tag #${updated.name}.` : "",
@@ -1177,6 +1212,7 @@ el("tag-form").onsubmit = async event => {
         action: "create", name: nextName, color: tagColor,
       })
       tagDialog.close()
+      setRailSection("tags", true)
       await load({
         silent: true, preserve: true, refreshDetail: true,
         statusMessage: created?.name ? `Created tag #${created.name}.` : "",
@@ -1272,6 +1308,7 @@ el("person-form").onsubmit = async event => {
       assigneeFilter = saved.username
     }
     personDialog.close()
+    if (!id) setRailSection("people", true)
     await load({
       silent: true, preserve: true, refreshDetail: true,
       statusMessage: !id && saved?.username ? `Added ${saved.username}.`
