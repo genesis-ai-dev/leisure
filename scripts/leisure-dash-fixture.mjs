@@ -35,8 +35,30 @@ export function fixture(rows) {
   db.exec([...publishSQL(data, "empty")].join("\n"))
   const token = "eyJsample.dev.session"
   const gate = { status: 403, signedOut: false, checks: 0 }
+  const objects = new Map()
   const env = {
     DB: localD1(db),
+    FILES: {
+      async put(key, value, options) {
+        const bytes = value instanceof Uint8Array
+          ? new Uint8Array(value)
+          : new Uint8Array(await new Response(value).arrayBuffer())
+        objects.set(key, { bytes, httpMetadata: options?.httpMetadata ?? {} })
+      },
+      async get(key) {
+        const entry = objects.get(key)
+        if (!entry) return null
+        return {
+          size: entry.bytes.byteLength,
+          body: new Uint8Array(entry.bytes),
+          httpMetadata: entry.httpMetadata,
+          arrayBuffer: async () => entry.bytes.slice().buffer,
+        }
+      },
+      async delete(key) {
+        objects.delete(key)
+      },
+    },
     ASSETS: { fetch(request) {
       const path = new URL(request.url).pathname
       const file = path === "/" ? "/index.html" : path

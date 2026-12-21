@@ -95,6 +95,7 @@ export function createRemoteClient({
       assignee: params.assignee,
       cycle: params.cycle,
       folder: params.folder,
+      cluster: params.cluster,
       tag: params.tags ?? params.labels,
       tagMode: params.tagMode ?? (params.anyTag ? "any" : undefined),
       includeArchived: params.includeArchived ? "true" : undefined,
@@ -110,6 +111,65 @@ export function createRemoteClient({
       method: "POST",
       body: { body, ...(author ? { author } : {}) },
     }),
+    listAttachments: ref => call(`/v1/issues/${encodeURIComponent(ref)}/attachments`),
+    uploadAttachment: async (ref, { filename, contentType, bytes }) => {
+      const form = new FormData()
+      const blob = new Blob([bytes], { type: contentType || "application/octet-stream" })
+      form.append("file", blob, filename || "attachment")
+      if (filename) form.append("filename", filename)
+      const res = await request(`${base}/v1/issues/${encodeURIComponent(ref)}/attachments`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + getToken() },
+        body: form,
+        redirect: "error",
+        signal: AbortSignal.timeout(60000),
+      })
+      const text = await res.text()
+      let parsed = null
+      if (text) {
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          parsed = { raw: text }
+        }
+      }
+      if (!res.ok) {
+        const msg = parsed?.error || `HTTP ${res.status}`
+        const err = new Error(`Leisure API error (${res.status}): ${msg}`)
+        err.status = res.status
+        throw err
+      }
+      return parsed
+    },
+    downloadAttachment: async attachmentId => {
+      const res = await request(`${base}/v1/attachments/${encodeURIComponent(attachmentId)}/download`, {
+        method: "GET",
+        headers: { Authorization: "Bearer " + getToken() },
+        redirect: "error",
+        signal: AbortSignal.timeout(60000),
+      })
+      if (!res.ok) {
+        const text = await res.text().catch(() => "")
+        let msg = `HTTP ${res.status}`
+        try {
+          msg = JSON.parse(text)?.error || msg
+        } catch { /* ignore */ }
+        const err = new Error(`Leisure API error (${res.status}): ${msg}`)
+        err.status = res.status
+        throw err
+      }
+      return {
+        bytes: new Uint8Array(await res.arrayBuffer()),
+        contentType: res.headers.get("Content-Type") || "application/octet-stream",
+        contentDisposition: res.headers.get("Content-Disposition") || "",
+      }
+    },
+    deleteAttachment: (attachmentId, ref) => call(
+      ref
+        ? `/v1/issues/${encodeURIComponent(ref)}/attachments/${encodeURIComponent(attachmentId)}`
+        : `/v1/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: "DELETE" },
+    ),
     nextQueue: () => call("/v1/queue/next"),
     claimNext: (input = {}) => call("/v1/queue/claim", { method: "POST", body: input }),
     listStatuses: () => call("/v1/statuses"),
@@ -123,5 +183,8 @@ export function createRemoteClient({
     cycleAction: data => call("/v1/cycles", { method: "POST", body: data }),
     listFolders: () => call("/v1/folders"),
     folderAction: data => call("/v1/folders", { method: "POST", body: data }),
+    listClusters: () => call("/v1/clusters"),
+    getCluster: ref => call(`/v1/clusters/${encodeURIComponent(ref)}`),
+    clusterAction: (data = { action: "recompute" }) => call("/v1/clusters", { method: "POST", body: data }),
   }
 }

@@ -2,9 +2,18 @@
 // Pure Node.js stdio MCP server for Leisure tickets (no external dependencies).
 // Talks to the shared Leisure Worker API by default (LEISURE_API_URL + LEISURE_TOKEN or device.token),
 // or to a local SQLite ledger when LEISURE_LOCAL=1.
+import { readFileSync } from "node:fs"
+import { basename } from "node:path"
 import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
+import { localAttachmentStore } from "./attachment-store.mjs"
+import {
+  createTicketAttachment, decodeBase64Bytes, deleteTicketAttachment, listTicketAttachments,
+} from "./attachments.mjs"
 import { home, openLedger } from "./local.mjs"
+import {
+  ensureClustersFresh, findCluster, getClusterDetail, handleClusterAction, needsClusterRefresh,
+} from "./clusters.mjs"
 import {
   enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
   listStatuses, loadOrgState, resolvePerson, rolloverExpiredCycles,
@@ -33,7 +42,7 @@ export const TOOLS = [
   },
   {
     name: "list_issues",
-    description: "List or search Leisure tickets with optional filters (query, status/state, project, assignee, labels/tags, cycle, folder, includeArchived, limit, offset).",
+    description: "List or search Leisure tickets with optional filters (query, status/state, project, assignee, labels/tags, cycle, folder, cluster, includeArchived, limit, offset).",
     inputSchema: {
       type: "object",
       properties: {
@@ -47,6 +56,7 @@ export const TOOLS = [
         tagMode: { type: "string", enum: ["all", "any"], description: "Match all tags (default) or any tag" },
         cycle: { type: "string", description: "Filter by cycle number, name, ID, or 'none'" },
         folder: { type: "string", description: "Filter by folder name, ID, or 'none'" },
+        cluster: { type: "string", description: "Filter by automatic cluster ID, name, or 'none' for unclustered tickets" },
         includeArchived: { type: "boolean", description: "Include archived tickets (default false)" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Max results (default 50)" },
         offset: { type: "integer", minimum: 0, description: "Pagination offset (default 0)" },
@@ -120,6 +130,44 @@ export const TOOLS = [
         issueId: { type: "string", description: "Ticket ID (AQU-###) or UUID" },
         id: { type: "string", description: "Alias for issueId" },
       },
+    },
+  },
+  {
+    name: "list_attachments",
+    description: "List uploaded file and screenshot attachments on a Leisure ticket.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        issueId: { type: "string", description: "Ticket ID (AQU-###) or UUID" },
+        id: { type: "string", description: "Alias for issueId" },
+      },
+    },
+  },
+  {
+    name: "upload_attachment",
+    description: "Attach a screenshot or file to a Leisure ticket. Provide either a local filePath or base64-encoded dataBase64 with filename.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        issueId: { type: "string", description: "Ticket ID (AQU-###) or UUID" },
+        id: { type: "string", description: "Alias for issueId" },
+        filePath: { type: "string", description: "Local filesystem path to upload" },
+        filename: { type: "string", description: "Filename (defaults to basename of filePath when filePath is given)" },
+        contentType: { type: "string", description: "Optional MIME type (e.g. image/png, application/pdf)" },
+        dataBase64: { type: "string", description: "Base64-encoded file bytes (alternative to filePath)" },
+      },
+    },
+  },
+  {
+    name: "delete_attachment",
+    description: "Delete a file attachment from a Leisure ticket by attachment ID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Attachment UUID" },
+        issueId: { type: "string", description: "Optional ticket ID (AQU-###) or UUID to verify ownership" },
+      },
+      required: ["id"],
     },
   },
   {
@@ -249,9 +297,36 @@ export const TOOLS = [
       required: ["action"],
     },
   },
+  {
+    name: "list_clusters",
+    description: "List automatically computed ticket clusters (grouped by text TF-IDF, shared tags, project, and relations), including keywords, cohesion scores, and ticket counts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "get_cluster",
+    description: "Inspect a single ticket cluster by ID or name, including all member tickets and per-ticket similarity scores and similar neighbors.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Cluster ID or name" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "recompute_clusters",
+    description: "Recompute automatic ticket clusters immediately and optionally toggle whether archived tickets are included in clustering.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeArchived: { type: "boolean", description: "Include archived tickets in clustering (default: keeps current setting, initially false)" },
+      },
+    },
+  },
 ]
 
 export function createLocalBackend(dir = home) {
+  const store = localAttachmentStore(dir)
   async function withDb(write, fn) {
     const db = openLedger(dir, write)
     try {
@@ -274,54 +349,65 @@ export function createLocalBackend(dir = home) {
     }
     return out
   }
+  async function ensureFreshLocal() {
+    const stale = await withDb(false, db => needsClusterRefresh(db))
+    if (stale) await withDb(true, db => ensureClustersFresh(db))
+  }
   return {
-    getIssue: ref => withDb(false, async db => {
-      const record = await getAnyTicket(db, ref)
-      if (!record) throw new Error("Ticket not found")
-      return decorate(record, await loadOrgState(db))
-    }),
-    listIssues: (params = {}) => withDb(false, async db => {
-      const org = await loadOrgState(db)
-      const status = params.status ?? params.state ?? ""
-      const cycleId = params.cycle ? (params.cycle === "none" ? "none" : findCycle(org.cycles, params.cycle).id) : ""
-      const folderId = params.folder ? (params.folder === "none" ? "none" : findFolder(org.folders, params.folder).id) : ""
-      const lane = status || "All tickets"
-      const tags = params.tags ?? params.labels ?? []
-      const tagMode = params.tagMode === "any" ? "any" : "all"
-      let index = await listUnifiedIndex(db, params.query ?? "")
-      if (!params.includeArchived && lane !== "Archived") {
-        index = index.filter(row => !row.archived)
-      }
-      const firstPage = filterAndPage(index, org, { lane, cycleId, folderId, tags, tagMode, offset: 0 })
-      const allMatched = []
-      for (let off = 0; off < firstPage.total; off += 50) {
-        const page = off === 0 ? firstPage : filterAndPage(index, org, { lane, cycleId, folderId, tags, tagMode, offset: off })
-        allMatched.push(...page.items)
-      }
-      const limit = Number.isInteger(params.limit) ? params.limit : 50
-      const offset = Number.isInteger(params.offset) ? params.offset : 0
-      let records
-      let total
-      if (params.project || params.assignee) {
-        const loaded = await fetchTicketsByIndex(db, allMatched)
-        const filtered = loaded.filter(t => {
-          if (params.project && String(t.project ?? "").trim().toLowerCase() !== params.project.trim().toLowerCase()) return false
-          if (params.assignee) {
-            if (params.assignee.trim().toLowerCase() === "none") return !t.assignee
-            const wanted = resolvePerson(org, params.assignee)?.username ?? params.assignee.replace(/^@+/u, "").trim()
-            const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
-            if (actual.toLowerCase() !== wanted.toLowerCase()) return false
-          }
-          return true
-        })
-        total = filtered.length
-        records = filtered.slice(offset, offset + limit)
-      } else {
-        total = allMatched.length
-        records = await fetchTicketsByIndex(db, allMatched.slice(offset, offset + limit))
-      }
-      return { total, offset, limit, issues: records.map(r => decorate(r, org)) }
-    }),
+    getIssue: async ref => {
+      await ensureFreshLocal()
+      return await withDb(false, async db => {
+        const record = await getAnyTicket(db, ref)
+        if (!record) throw new Error("Ticket not found")
+        return decorate(record, await loadOrgState(db))
+      })
+    },
+    listIssues: async (params = {}) => {
+      await ensureFreshLocal()
+      return await withDb(false, async db => {
+        const org = await loadOrgState(db)
+        const status = params.status ?? params.state ?? ""
+        const cycleId = params.cycle ? (params.cycle === "none" ? "none" : findCycle(org.cycles, params.cycle).id) : ""
+        const folderId = params.folder ? (params.folder === "none" ? "none" : findFolder(org.folders, params.folder).id) : ""
+        const clusterId = params.cluster ? (params.cluster === "none" ? "none" : findCluster(org.clusters, params.cluster).id) : ""
+        const lane = status || "All tickets"
+        const tags = params.tags ?? params.labels ?? []
+        const tagMode = params.tagMode === "any" ? "any" : "all"
+        let index = await listUnifiedIndex(db, params.query ?? "")
+        if (!params.includeArchived && lane !== "Archived") {
+          index = index.filter(row => !row.archived)
+        }
+        const firstPage = filterAndPage(index, org, { lane, cycleId, folderId, clusterId, tags, tagMode, offset: 0 })
+        const allMatched = []
+        for (let off = 0; off < firstPage.total; off += 50) {
+          const page = off === 0 ? firstPage : filterAndPage(index, org, { lane, cycleId, folderId, clusterId, tags, tagMode, offset: off })
+          allMatched.push(...page.items)
+        }
+        const limit = Number.isInteger(params.limit) ? params.limit : 50
+        const offset = Number.isInteger(params.offset) ? params.offset : 0
+        let records
+        let total
+        if (params.project || params.assignee) {
+          const loaded = await fetchTicketsByIndex(db, allMatched)
+          const filtered = loaded.filter(t => {
+            if (params.project && String(t.project ?? "").trim().toLowerCase() !== params.project.trim().toLowerCase()) return false
+            if (params.assignee) {
+              if (params.assignee.trim().toLowerCase() === "none") return !t.assignee
+              const wanted = resolvePerson(org, params.assignee)?.username ?? params.assignee.replace(/^@+/u, "").trim()
+              const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
+              if (actual.toLowerCase() !== wanted.toLowerCase()) return false
+            }
+            return true
+          })
+          total = filtered.length
+          records = filtered.slice(offset, offset + limit)
+        } else {
+          total = allMatched.length
+          records = await fetchTicketsByIndex(db, allMatched.slice(offset, offset + limit))
+        }
+        return { total, offset, limit, issues: records.map(r => decorate(r, org)) }
+      })
+    },
     createIssue: input => withDb(true, async db => {
       const org = await loadOrgState(db)
       const created = await createLocalTicket(db, resolveRefs(input, org))
@@ -332,7 +418,7 @@ export function createLocalBackend(dir = home) {
       const updated = await updateLocalTicket(db, { ...resolveRefs(input, org), id: ref })
       return decorate(updated, await loadOrgState(db))
     }),
-    deleteIssue: ref => withDb(true, db => deleteLocalTicket(db, ref)),
+    deleteIssue: ref => withDb(true, db => deleteLocalTicket(db, ref, { store })),
     listComments: ref => withDb(false, async db => {
       const record = await getAnyTicket(db, ref)
       if (!record) throw new Error("Ticket not found")
@@ -342,6 +428,11 @@ export function createLocalBackend(dir = home) {
       const res = await addLocalComment(db, { id: ref, body, author })
       return { ...res, ticket: decorate(res.ticket, await loadOrgState(db)) }
     }),
+    listAttachments: ref => withDb(false, db => listTicketAttachments(db, ref)),
+    uploadAttachment: (ref, { filename, contentType, bytes }) => withDb(true, db =>
+      createTicketAttachment(db, { ticketRef: ref, filename, contentType, bytes, store })),
+    deleteAttachment: (attachmentId, ref) => withDb(true, db =>
+      deleteTicketAttachment(db, attachmentId, { ticketRef: ref, store })),
     nextQueue: () => withDb(false, async db => livePickup(db, await loadOrgState(db))),
     claimNext: (input = {}) => withDb(true, async db => {
       const result = await claimLocalTicket(db, input, await loadOrgState(db))
@@ -376,6 +467,23 @@ export function createLocalBackend(dir = home) {
       return { folders: filterAndPage(await listUnifiedIndex(db), org, {}).folders }
     }),
     folderAction: data => withDb(true, db => handleOrgAction(db, "/folders", data)),
+    listClusters: async () => {
+      await ensureFreshLocal()
+      return await withDb(false, async db => {
+        const org = await loadOrgState(db)
+        const summary = filterAndPage(await listUnifiedIndex(db), org, {})
+        return {
+          meta: org.clusterMeta,
+          clusters: summary.clusters,
+          unclustered: summary.unassigned.cluster,
+        }
+      })
+    },
+    getCluster: async ref => {
+      await ensureFreshLocal()
+      return await withDb(false, db => getClusterDetail(db, ref))
+    },
+    clusterAction: data => withDb(true, db => handleClusterAction(db, data)),
   }
 }
 
@@ -402,6 +510,33 @@ export function createMcpHandler(backend) {
         if (!ref) throw new Error("issueId is required")
         return await backend.listComments(ref)
       }
+      case "list_attachments": {
+        const ref = args.issueId || args.id
+        if (!ref) throw new Error("issueId is required")
+        return await backend.listAttachments(ref)
+      }
+      case "upload_attachment": {
+        const ref = args.issueId || args.id
+        if (!ref) throw new Error("issueId is required")
+        let bytes, filename
+        if (args.filePath) {
+          const buf = readFileSync(String(args.filePath))
+          bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+          filename = args.filename || basename(String(args.filePath))
+        } else if (args.dataBase64) {
+          bytes = decodeBase64Bytes(args.dataBase64)
+          filename = args.filename || "attachment"
+        } else {
+          throw new Error("Provide either filePath or dataBase64")
+        }
+        return await backend.uploadAttachment(ref, {
+          filename,
+          contentType: args.contentType || "",
+          bytes,
+        })
+      }
+      case "delete_attachment":
+        return await backend.deleteAttachment(args.id, args.issueId)
       case "delete_issue":
         return await backend.deleteIssue(args.id)
       case "get_next_issue":
@@ -428,6 +563,15 @@ export function createMcpHandler(backend) {
         return await backend.listFolders()
       case "save_folder":
         return await backend.folderAction(args)
+      case "list_clusters":
+        return await backend.listClusters()
+      case "get_cluster":
+        return await backend.getCluster(args.id)
+      case "recompute_clusters":
+        return await backend.clusterAction({
+          action: "recompute",
+          ...(typeof args.includeArchived === "boolean" ? { includeArchived: args.includeArchived } : {}),
+        })
       default:
         throw new Error(`Unknown tool: ${name}`)
     }

@@ -1,11 +1,20 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { readFileSync, writeFileSync } from "node:fs"
+import { basename, join } from "node:path"
 import { parseArgs, stripVTControlCharacters } from "node:util"
 import { spawn } from "node:child_process"
+import { localAttachmentStore } from "./attachment-store.mjs"
+import {
+  createTicketAttachment, deleteTicketAttachment, listTicketAttachments, readTicketAttachment,
+} from "./attachments.mjs"
 import { audit, download, home, indexRows, install, matches, meta, openLedger, ticket } from "./local.mjs"
 import { context, read, route } from "./client.mjs"
-import { formatBrief, formatCycles, formatFolders, formatList, formatTags } from "./format.mjs"
+import {
+  ensureClustersFresh, findCluster, getClusterDetail, needsClusterRefresh, recomputeClusters, syncClusters,
+} from "./clusters.mjs"
+import {
+  formatBrief, formatClusterDetail, formatClusters, formatCycles, formatFolders, formatList, formatTags,
+} from "./format.mjs"
 import { cacheFiles } from "./files.mjs"
 import {
   addTicketTag, createCycle, createFolder, createTag, deleteCycle, deleteFolder, deleteTag,
@@ -34,11 +43,15 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   aq brief AQU-123         Show a ticket by ID, UUID or URL
   aq create <title>        Create a Leisure ticket (AQU-###)
   aq ticket <action> ...   create, update, comment, delete Leisure tickets
+  aq attach <AQU-###> <file>  Attach a screenshot or file to a ticket
+  aq attachment <action>   list, add, download, delete ticket file attachments
   aq search voice rename   Search titles, descriptions, labels and comments
-  aq list [status]         List tickets (filter by status, --project, --assignee, --cycle, --folder, --tag)
+  aq list [status]         List tickets (filter by status, --project, --assignee, --cycle, --folder, --cluster, --tag)
   aq next                  Preview eligible Todo work without claiming it
   aq claim [AQU-123]       Take the next eligible Todo ticket, or the one named (Todo → Dispatched)
   aq projects              List projects and ticket counts
+  aq clusters              List automatic ticket clusters (updated on every ticket change)
+  aq cluster <action> ...  list, show <id|name>, recompute [--include-archived|--exclude-archived]
   aq cycles                List cycles and progress
   aq cycle <action> ...    create, update, show, assign, unassign, rollover [from [to]], delete
   aq folders               List folders and ticket counts
@@ -55,6 +68,9 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   --archive / --unarchive  Archive or unarchive a ticket
   --cycle <ref|none>       Filter/assign by cycle number, name, ID or "none"
   --folder <ref|none>      Filter/assign by folder name, ID or "none"
+  --cluster <ref|none>     Filter by automatic cluster ID, name or "none"
+  --include-archived       Include archived tickets when recomputing clusters
+  --exclude-archived       Exclude archived tickets when recomputing clusters
   --tag / --label <name>   Filter/set tag (repeatable)
   --add-tag <name>         Add tag on ticket update (repeatable)
   --remove-tag <name>      Remove tag on ticket update (repeatable)
@@ -86,7 +102,7 @@ function collectedTags(values) {
 }
 
 async function filteredTickets(db, {
-  query = "", status = "", project = "", assignee = "", cycle, folder, tags = [], anyTag = false, limit = 20,
+  query = "", status = "", project = "", assignee = "", cycle, folder, cluster, tags = [], anyTag = false, limit = 20,
 }) {
   const org = await loadOrgState(db)
   const linearItems = query.trim() ? matches(db, query) : indexRows(db)
@@ -94,14 +110,15 @@ async function filteredTickets(db, {
   const items = mergeIndexRows(linearItems, localItems)
   const cycleId = cycle ? (cycle === "none" ? "none" : findCycle(org.cycles, cycle).id) : ""
   const folderId = folder ? (folder === "none" ? "none" : findFolder(org.folders, folder).id) : ""
+  const clusterId = cluster ? (cluster === "none" ? "none" : findCluster(org.clusters, cluster).id) : ""
   const lane = status || "All tickets"
   const filtered = filterAndPage(items, org, {
-    lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
+    lane, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
   })
   const picked = []
   for (let offset = 0; offset < filtered.total && (project || assignee || picked.length < limit); offset += 50) {
     const page = offset === 0 ? filtered : filterAndPage(items, org, {
-      lane, cycleId, folderId, tags, tagMode: anyTag ? "any" : "all", offset,
+      lane, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset,
     })
     picked.push(...page.items)
   }
@@ -195,6 +212,46 @@ async function runRemoteCli(cmd, args, values, limit) {
     throw new Error("Unknown ticket action. Use create, update, comment or delete.")
   }
 
+  if (cmd === "attach" || cmd === "attachment" || cmd === "attachments") {
+    const action = cmd === "attach" ? "add" : cmd === "attachments" ? "list" : (args[0] || "list")
+    const rest = cmd === "attach" || cmd === "attachments" ? args : args.slice(1)
+    const print = (result, formatted) => show(values.json ? JSON.stringify({ result }) : formatted)
+    if (action === "list") {
+      const ref = rest[0]
+      if (!ref) throw new Error("Specify a ticket ID")
+      const res = await client.listAttachments(ref)
+      return print(res, res.attachments.length
+        ? res.attachments.map(a => `${a.filename}  (${a.contentType}, ${a.size} B)  [${a.id}]`).join("\n")
+        : "No attachments")
+    }
+    if (action === "add" || action === "upload") {
+      const [ref, filePath] = rest
+      if (!ref || !filePath) throw new Error("Specify a ticket ID and file path")
+      const buf = readFileSync(filePath)
+      const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+      const res = await client.uploadAttachment(ref, {
+        filename: basename(filePath),
+        bytes,
+      })
+      return print(res, `Attached ${res.attachment.filename} (${res.attachment.size} B) to ${res.id} [${res.attachment.id}]`)
+    }
+    if (action === "download") {
+      const [attachmentId, outPath] = rest
+      if (!attachmentId || !outPath) throw new Error("Specify an attachment ID and output path")
+      const res = await client.downloadAttachment(attachmentId)
+      writeFileSync(outPath, res.bytes)
+      return print({ id: attachmentId, path: outPath, size: res.bytes.byteLength },
+        `Downloaded ${res.bytes.byteLength} B to ${outPath}`)
+    }
+    if (action === "delete" || action === "rm") {
+      const [attachmentId, ref] = rest
+      if (!attachmentId) throw new Error("Specify an attachment ID")
+      const res = await client.deleteAttachment(attachmentId, ref)
+      return print(res, `Deleted attachment ${res.id}`)
+    }
+    throw new Error("Unknown attachment action. Use list, add, download or delete.")
+  }
+
   if (cmd === "brief") {
     const ref = args.join(" ").trim()
     if (!ref) throw new Error("Specify a ticket ID")
@@ -212,6 +269,7 @@ async function runRemoteCli(cmd, args, values, limit) {
       assignee: values.assignee,
       cycle: values.cycle,
       folder: values.folder,
+      cluster: values.cluster,
       tags,
       anyTag: !!values["any-tag"],
       limit,
@@ -243,6 +301,32 @@ async function runRemoteCli(cmd, args, values, limit) {
     const { projects } = await client.listProjects()
     if (values.json) return show(JSON.stringify({ result: projects }))
     return show(projects.map(p => `${p.name}  (${p.active} active / ${p.total} total)`).join("\n") || "No projects")
+  }
+
+  if (cmd === "clusters" || cmd === "cluster") {
+    const action = cmd === "clusters" ? "list" : (args[0] || "list")
+    const rest = cmd === "clusters" ? args : args.slice(1)
+    const print = (result, formatted) => show(values.json ? JSON.stringify({ result }) : formatted)
+    if (action === "list") {
+      const res = await client.listClusters()
+      return print(res, formatClusters(res.clusters, res.meta))
+    }
+    if (action === "show") {
+      const ref = rest.join(" ").trim()
+      if (!ref) throw new Error("Specify a cluster ID or name")
+      const detail = await client.getCluster(ref)
+      return print(detail, formatClusterDetail(detail))
+    }
+    if (action === "recompute") {
+      const includeArchived = values["include-archived"] ? true
+        : values["exclude-archived"] ? false : undefined
+      const res = await client.clusterAction({
+        action: "recompute",
+        ...(includeArchived !== undefined ? { includeArchived } : {}),
+      })
+      return print(res, formatClusters(res.clusters, res.meta))
+    }
+    throw new Error("Unknown cluster action. Use list, show or recompute.")
   }
 
   if (["cycle", "cycles", "folder", "folders", "tag", "tags"].includes(cmd)) {
@@ -466,7 +550,7 @@ async function runTicketCli(cmd, args, values) {
     if (action === "delete") {
       const id = rest[0]
       if (!id) throw new Error("Specify a ticket ID")
-      const res = await deleteLocalTicket(db, id)
+      const res = await deleteLocalTicket(db, id, { store: localAttachmentStore(home) })
       return show(values.json ? JSON.stringify({ result: res }) : `Deleted ${res.id}`)
     }
   } finally {
@@ -492,10 +576,27 @@ async function autoRollover(db, isWrite = false) {
   }
 }
 
+async function autoRefreshClusters(db, isWrite = false) {
+  if (isWrite) return await ensureClustersFresh(db)
+  if (!(await needsClusterRefresh(db))) return false
+  const writer = openLedger(home, true)
+  try {
+    writer.exec("BEGIN IMMEDIATE")
+    const refreshed = await ensureClustersFresh(writer)
+    writer.exec("COMMIT")
+    return refreshed
+  } catch (err) {
+    if (writer.isTransaction) writer.exec("ROLLBACK")
+    throw err
+  } finally {
+    writer.close()
+  }
+}
+
 async function runOrgCli(cmd, args, values, limit) {
-  const action = cmd === "cycles" || cmd === "folders" || cmd === "tags"
+  const action = cmd === "cycles" || cmd === "folders" || cmd === "tags" || cmd === "clusters"
     ? "list" : (args[0] || "list")
-  const rest = cmd === "cycles" || cmd === "folders" || cmd === "tags"
+  const rest = cmd === "cycles" || cmd === "folders" || cmd === "tags" || cmd === "clusters"
     ? args : args.slice(1)
   const kind = cmd.endsWith("s") ? cmd.slice(0, -1) : cmd
   const write = !["list", "show"].includes(action)
@@ -507,8 +608,37 @@ async function runOrgCli(cmd, args, values, limit) {
     if (!(kind === "cycle" && action === "rollover" && rest.length === 0)) {
       await autoRollover(db, write)
     }
+    if (kind === "cluster" && action !== "recompute") {
+      await autoRefreshClusters(db, write)
+    }
     const print = (result, formatted) => show(values.json
       ? JSON.stringify({ snapshot: info, result }) : formatted)
+
+    if (kind === "cluster") {
+      if (action === "list") {
+        const org = await loadOrgState(db)
+        const summary = filterAndPage(mergeIndexRows(indexRows(db), await localIndexRows(db)), org, {})
+        const res = {
+          meta: org.clusterMeta,
+          clusters: summary.clusters,
+          unclustered: summary.unassigned.cluster,
+        }
+        return print(res, formatClusters(res.clusters, res.meta))
+      }
+      if (action === "show") {
+        const ref = rest.join(" ").trim()
+        if (!ref) throw new Error("Specify a cluster ID or name")
+        const detail = await getClusterDetail(db, ref)
+        return print(detail, formatClusterDetail(detail))
+      }
+      if (action === "recompute") {
+        const includeArchived = values["include-archived"] ? true
+          : values["exclude-archived"] ? false : undefined
+        const res = await recomputeClusters(db, { includeArchived, force: true })
+        return print(res, formatClusters(res.clusters, res.meta))
+      }
+      throw new Error("Unknown cluster action. Use list, show or recompute.")
+    }
 
     if (kind === "cycle") {
       if (action === "list") {
@@ -678,6 +808,9 @@ async function main() {
       local: { type: "boolean" },
       cycle: { type: "string" },
       folder: { type: "string" },
+      cluster: { type: "string" },
+      "include-archived": { type: "boolean" },
+      "exclude-archived": { type: "boolean" },
       tag: { type: "string", multiple: true },
       label: { type: "string", multiple: true },
       "add-tag": { type: "string", multiple: true },
@@ -737,14 +870,63 @@ async function main() {
   }
 
   const remoteCapable = [
-    "create", "ticket", "brief", "list", "search", "next", "claim", "projects",
-    "cycle", "cycles", "folder", "folders", "tag", "tags",
+    "create", "ticket", "attach", "attachment", "attachments", "brief", "list", "search", "next", "claim", "projects",
+    "cycle", "cycles", "folder", "folders", "tag", "tags", "cluster", "clusters",
   ]
   if (remoteCapable.includes(cmd) && shouldUseRemote(values)) {
     return await runRemoteCli(cmd, args, values, limit)
   }
 
-  if (["cycle", "cycles", "folder", "folders", "tag", "tags"].includes(cmd)) {
+  if (cmd === "attach" || cmd === "attachment" || cmd === "attachments") {
+    const action = cmd === "attach" ? "add" : cmd === "attachments" ? "list" : (args[0] || "list")
+    const rest = cmd === "attach" || cmd === "attachments" ? args : args.slice(1)
+    const store = localAttachmentStore(home)
+    const print = (result, formatted) => show(values.json ? JSON.stringify({ result }) : formatted)
+    const write = action === "add" || action === "upload" || action === "delete" || action === "rm"
+    const db = openLedger(home, write)
+    try {
+      if (action === "list") {
+        const ref = rest[0]
+        if (!ref) throw new Error("Specify a ticket ID")
+        const res = await listTicketAttachments(db, ref)
+        return print(res, res.attachments.length
+          ? res.attachments.map(a => `${a.filename}  (${a.contentType}, ${a.size} B)  [${a.id}]`).join("\n")
+          : "No attachments")
+      }
+      if (action === "add" || action === "upload") {
+        const [ref, filePath] = rest
+        if (!ref || !filePath) throw new Error("Specify a ticket ID and file path")
+        const buf = readFileSync(filePath)
+        const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+        const res = await createTicketAttachment(db, {
+          ticketRef: ref,
+          filename: basename(filePath),
+          bytes,
+          store,
+        })
+        return print(res, `Attached ${res.attachment.filename} (${res.attachment.size} B) to ${res.id} [${res.attachment.id}]`)
+      }
+      if (action === "download") {
+        const [attachmentId, outPath] = rest
+        if (!attachmentId || !outPath) throw new Error("Specify an attachment ID and output path")
+        const loaded = await readTicketAttachment(db, attachmentId, { store })
+        writeFileSync(outPath, loaded.body)
+        return print({ id: attachmentId, path: outPath, size: loaded.attachment.size },
+          `Downloaded ${loaded.attachment.filename} (${loaded.attachment.size} B) to ${outPath}`)
+      }
+      if (action === "delete" || action === "rm") {
+        const [attachmentId, ref] = rest
+        if (!attachmentId) throw new Error("Specify an attachment ID")
+        const res = await deleteTicketAttachment(db, attachmentId, { ticketRef: ref, store })
+        return print(res, `Deleted attachment ${res.id}`)
+      }
+      throw new Error("Unknown attachment action. Use list, add, download or delete.")
+    } finally {
+      db.close()
+    }
+  }
+
+  if (["cycle", "cycles", "folder", "folders", "tag", "tags", "cluster", "clusters"].includes(cmd)) {
     return await runOrgCli(cmd, args, values, limit)
   }
   if (cmd === "create" || cmd === "ticket") {
@@ -791,6 +973,7 @@ async function main() {
       if (values.files) await cacheFiles(join(home, "files"), data.rows, token)
       install(db, data, before?.digest)
       await rolloverExpiredCycles(db)
+      await syncClusters(db)
     }
     if (cmd === "verify" || cmd === "sync") {
       const report = audit(db)
@@ -803,11 +986,12 @@ async function main() {
     }
     if (["brief", "search", "list"].includes(cmd)) {
       await autoRollover(db, false)
+      await autoRefreshClusters(db, false)
     }
     db.exec("BEGIN")
     const tags = collectedTags(values)
     const statusVal = values.status ?? values.state
-    const hasOrgFilters = !!(values.cycle || values.folder || tags.length || values.project || values.assignee)
+    const hasOrgFilters = !!(values.cycle || values.folder || values.cluster || tags.length || values.project || values.assignee)
     let info, result
     if (cmd === "list" || cmd === "search") {
       info = meta(db)
@@ -825,6 +1009,7 @@ async function main() {
         assignee: values.assignee ?? "",
         cycle: values.cycle,
         folder: values.folder,
+        cluster: values.cluster,
         tags,
         anyTag: !!values["any-tag"],
         limit,

@@ -2,6 +2,13 @@ function line(value) {
   return String(value ?? "").replace(/\s+/gu, " ").trim()
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes ?? 0)
+  if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, Math.round(n))} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
 function name(value) {
   return line(value?.name ?? value?.displayName ?? value?.value ?? value)
 }
@@ -61,6 +68,44 @@ export function formatTags(tags) {
   }).join("\n")
 }
 
+export function formatClusters(clusters, meta = null) {
+  const header = meta && meta.ticketCount != null
+    ? `Clusters (${clusters.length}) · ${meta.clusteredCount}/${meta.ticketCount} tickets clustered` +
+      ` · ${meta.unclusteredCount} unclustered${meta.includeArchived ? " · includes archived" : ""}`
+    : ""
+  if (!clusters.length) {
+    return header ? `${header}\nNo clusters found` : "No clusters found"
+  }
+  const lines = clusters.map(c => {
+    const count = c.count ?? c.size ?? 0
+    const pct = Math.round((c.cohesion ?? 0) * 100)
+    const kw = c.keywords?.length ? ` · terms: ${c.keywords.slice(0, 4).join(", ")}` : ""
+    const tags = c.topTags?.length ? ` · [${c.topTags.slice(0, 3).map(t => "#" + t).join(", ")}]` : ""
+    return `${line(c.name)} (${count} tickets · ${pct}% cohesion)  [${c.id}]${tags}${kw}`
+  })
+  return header ? `${header}\n\n${lines.join("\n")}` : lines.join("\n")
+}
+
+export function formatClusterDetail({ cluster, tickets = [] }) {
+  const pct = Math.round((cluster.cohesion ?? 0) * 100)
+  const lines = [
+    `${line(cluster.name)}  [${cluster.id}]`,
+    `${cluster.size} tickets · ${pct}% cohesion${cluster.topProject ? ` · Project: ${line(cluster.topProject)}` : ""}`,
+  ]
+  if (cluster.topTags?.length) lines.push(`Tags      ${cluster.topTags.map(t => "#" + t).join(", ")}`)
+  if (cluster.keywords?.length) lines.push(`Keywords  ${cluster.keywords.join(", ")}`)
+  lines.push("")
+  if (!tickets.length) {
+    lines.push("No tickets in this cluster")
+  } else {
+    for (const t of tickets) {
+      const score = Math.round((t.clusterScore ?? 0) * 100)
+      lines.push(`  ${heading(t)}  —  ${name(t.status)} · ${score}% fit`)
+    }
+  }
+  return lines.join("\n")
+}
+
 function commentPreview(comment) {
   const author = name(comment.author) || "Unknown author"
   const body = line(comment.body)
@@ -78,6 +123,10 @@ export function formatBrief(issue) {
     lines.push(`Cycle   #${issue.cycle.number} ${line(issue.cycle.name)} (${issue.cycle.startsAt} → ${issue.cycle.endsAt}, ${issue.cycle.status})`)
   }
   if (issue.folder) lines.push(`Folder  ${line(issue.folder.name)}`)
+  if (issue.cluster) {
+    const score = issue.cluster.score != null ? ` (${Math.round(issue.cluster.score * 100)}% fit)` : ""
+    lines.push(`Cluster ${line(issue.cluster.name)} [${issue.cluster.id}]${score}`)
+  }
   if (tags.length) lines.push(`Tags    ${tags.join(", ")}`)
   if (issue.url) lines.push(line(issue.url))
   if (issue.gitBranchName) lines.push(`Branch  ${line(issue.gitBranchName)}`)
@@ -92,11 +141,22 @@ export function formatBrief(issue) {
       for (const link of links) lines.push(`  ${heading(link)}`)
     }
   }
+  if (issue.cluster?.similarTickets?.length) {
+    lines.push(`Similar in cluster (${issue.cluster.similarTickets.length})`)
+    for (const peer of issue.cluster.similarTickets) {
+      lines.push(`  ${heading(peer)} (${Math.round((peer.similarity ?? 0) * 100)}%)`)
+    }
+  }
 
   lines.push("", String(issue.description ?? "").trim() || "No description.")
   lines.push("", `Attachments (${attachments.length})`)
   for (const attachment of attachments) {
-    lines.push(`  ${line(attachment.title)}  ${line(attachment.url)}`)
+    if (attachment.kind === "file") {
+      const sizeStr = formatBytes(attachment.size)
+      lines.push(`  ${line(attachment.filename || attachment.title)}  (${line(attachment.contentType)}, ${sizeStr})  [${line(attachment.id)}]`)
+    } else {
+      lines.push(`  ${line(attachment.title)}  ${line(attachment.url)}`)
+    }
   }
   for (const file of issue.files ?? []) {
     lines.push(`  ${file.url} → files/${file.digest} (${file.bytes} bytes)`)

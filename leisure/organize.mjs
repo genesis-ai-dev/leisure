@@ -1,9 +1,15 @@
-// Shared organization logic for Statuses, People, Cycles, Folders and unified Tags.
+// Shared organization logic for Statuses, People, Cycles, Folders, unified Tags and Clusters.
 // Zero Node-only imports so the same module runs in Node.js and Cloudflare Workers.
 import { DEFAULT_STATUSES, pageOf } from "./page.mjs"
+import { deleteTicketAttachment, formatAttachmentRow } from "./attachments.mjs"
+import {
+  findCluster, formatClusterMeta, formatClusterRow, handleClusterAction, syncClusters,
+} from "./clusters.mjs"
 import {
   addLocalComment, createLocalTicket, deleteLocalTicket, updateLocalTicket,
 } from "./tickets.mjs"
+
+export { findCluster }
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
 export const STATUS_CATEGORIES = ["triage", "backlog", "todo", "in_progress", "done", "canceled"]
@@ -584,6 +590,7 @@ export async function updateTag(db, input, now = Date.now()) {
     await io.run("UPDATE OR IGNORE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
       nextName, existing.name)
     await io.run("DELETE FROM ticket_tags WHERE tag=? COLLATE NOCASE", existing.name)
+    await syncClusters(db, { now })
   } else {
     await io.run("UPDATE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
       nextName, existing.name)
@@ -599,6 +606,7 @@ export async function deleteTag(db, name) {
   if (!existing && !used) throw orgError("Tag not found", 404)
   await io.run("DELETE FROM ticket_tags WHERE tag=? COLLATE NOCASE", cleanName)
   await io.run("DELETE FROM tags WHERE name=? COLLATE NOCASE", cleanName)
+  await syncClusters(db)
   return { name: existing?.name ?? cleanName, deleted: true }
 }
 
@@ -921,6 +929,7 @@ export async function addTicketTag(db, ref, tagName, color, now = Date.now()) {
     "INSERT OR IGNORE INTO ticket_tags (uuid, tag, assigned_at) VALUES (?,?,?)",
     uuid, canonical, timestamp,
   )
+  await syncClusters(db, { now })
   return { uuid, tag: canonical }
 }
 
@@ -944,6 +953,7 @@ export async function removeTicketTag(db, ref, tagName, now = Date.now()) {
     }
   }
   await io.run("DELETE FROM ticket_tags WHERE uuid=? AND tag=? COLLATE NOCASE", uuid, cleaned)
+  await syncClusters(db, { now })
   return { uuid, tag: cleaned, removed: true }
 }
 
@@ -958,6 +968,10 @@ export async function loadOrgState(db, today = todayISO()) {
     "SELECT uuid,tag FROM ticket_tags",
     "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC",
     "SELECT id,username,display_name,email,avatar,color,created_at FROM people ORDER BY username COLLATE NOCASE ASC",
+    "SELECT id,name,summary,color,keywords,top_tags,top_project,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC",
+    "SELECT uuid,cluster_id,score,neighbors FROM ticket_clusters",
+    "SELECT fingerprint,include_archived,ticket_count,cluster_count,clustered_count,unclustered_count,updated_at FROM cluster_meta WHERE singleton=1",
+    "SELECT id,ticket_uuid,filename,content_type,size,sha256,uploaded_by,created_at FROM ticket_attachments ORDER BY created_at ASC",
   ]
   let loaded
   try {
@@ -966,7 +980,10 @@ export async function loadOrgState(db, today = todayISO()) {
     if (!/no such table/i.test(err?.message ?? "")) throw err
     loaded = await Promise.all(queries.map(sql => safeAll(io, sql)))
   }
-  const [cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw, statusesRaw, peopleRaw] = loaded
+  const [
+    cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw, statusesRaw, peopleRaw,
+    clustersRaw, tClRaw, clusterMetaRaw, attachmentsRaw,
+  ] = loaded
   const cycles = sortCycles(cyclesRaw.map(row => formatCycleRow(row, today)))
   const folders = foldersRaw.map(formatFolderRow)
   const tags = tagsRaw.map(formatTagRow)
@@ -974,8 +991,11 @@ export async function loadOrgState(db, today = todayISO()) {
     ? statusesRaw.map(formatStatusRow)
     : DEFAULT_STATUSES.map(s => ({ ...s, createdAt: null }))
   const people = peopleRaw.map(formatPersonRow)
+  const clusters = (clustersRaw ?? []).map(formatClusterRow)
+  const clusterMeta = formatClusterMeta(clusterMetaRaw?.[0] ?? null)
   const cycleById = new Map(cycles.map(c => [c.id, c]))
   const folderById = new Map(folders.map(f => [f.id, f]))
+  const clusterById = new Map(clusters.map(c => [c.id, c]))
   const tagByKey = new Map(tags.map(t => [t.name.toLowerCase(), t]))
   const statusByKey = new Map(statuses.map(s => [s.name.toLowerCase(), s]))
   const personById = new Map(people.map(p => [p.id, p]))
@@ -998,6 +1018,21 @@ export async function loadOrgState(db, today = todayISO()) {
   for (const row of tfRaw) {
     if (folderById.has(row.folder_id)) ticketFolder.set(row.uuid, row.folder_id)
   }
+  const ticketCluster = new Map()
+  for (const row of tClRaw ?? []) {
+    if (clusterById.has(row.cluster_id)) {
+      let neighbors = []
+      try {
+        const parsed = JSON.parse(row.neighbors ?? "[]")
+        if (Array.isArray(parsed)) neighbors = parsed
+      } catch { /* ignore */ }
+      ticketCluster.set(row.uuid, {
+        clusterId: row.cluster_id,
+        score: Number(row.score ?? 0),
+        neighbors,
+      })
+    }
+  }
   const ticketTags = new Map()
   for (const row of ttRaw) {
     let list = ticketTags.get(row.uuid)
@@ -1007,11 +1042,20 @@ export async function loadOrgState(db, today = todayISO()) {
     }
     list.push(row.tag)
   }
+  const ticketAttachments = new Map()
+  for (const row of attachmentsRaw ?? []) {
+    let list = ticketAttachments.get(row.ticket_uuid)
+    if (!list) {
+      list = []
+      ticketAttachments.set(row.ticket_uuid, list)
+    }
+    list.push(formatAttachmentRow(row))
+  }
   return {
-    cycles, folders, tags, statuses, people,
-    cycleById, folderById, tagByKey, statusByKey,
+    cycles, folders, tags, statuses, people, clusters, clusterMeta,
+    cycleById, folderById, clusterById, tagByKey, statusByKey,
     personById, personByUsername, personByEmail, personByDisplayName,
-    ticketCycle, ticketFolder, ticketTags,
+    ticketCycle, ticketFolder, ticketCluster, ticketTags, ticketAttachments,
   }
 }
 
@@ -1053,20 +1097,34 @@ function compactPerson(person) {
 export function enrichTicket(ticket, org) {
   const cycleId = org.ticketCycle.get(ticket.uuid) ?? null
   const folderId = org.ticketFolder.get(ticket.uuid) ?? null
+  const clusterInfo = org.ticketCluster?.get(ticket.uuid) ?? null
   const cycle = cycleId ? org.cycleById.get(cycleId) ?? null : null
   const folder = folderId ? org.folderById.get(folderId) ?? null : null
+  const clusterBase = clusterInfo ? org.clusterById?.get(clusterInfo.clusterId) ?? null : null
+  const cluster = clusterBase ? {
+    ...clusterBase,
+    score: clusterInfo.score,
+    similarTickets: clusterInfo.neighbors,
+  } : null
   const tags = effectiveTags(ticket.labels, org.ticketTags.get(ticket.uuid), org.tagByKey)
   const assigneePerson = compactPerson(resolvePerson(org, ticket.assignee))
-  return { ...ticket, cycle, folder, tags, assigneePerson }
+  const fileAttachments = org.ticketAttachments?.get(ticket.uuid) ?? []
+  const attachments = fileAttachments.length
+    ? [...(Array.isArray(ticket.attachments) ? ticket.attachments : []), ...fileAttachments]
+    : (ticket.attachments ?? [])
+  return { ...ticket, attachments, cycle, folder, cluster, tags, assigneePerson }
 }
 
 export function summarizeRow(row, org) {
   const cycleId = org.ticketCycle.get(row.uuid) ?? null
   const folderId = org.ticketFolder.get(row.uuid) ?? null
+  const clusterInfo = org.ticketCluster?.get(row.uuid) ?? null
   const cycle = cycleId ? org.cycleById.get(cycleId) : null
   const folder = folderId ? org.folderById.get(folderId) : null
+  const cluster = clusterInfo ? org.clusterById?.get(clusterInfo.clusterId) : null
   const tags = effectiveTags(row.labels, org.ticketTags.get(row.uuid), org.tagByKey)
   const assigneePerson = compactPerson(resolvePerson(org, row.assignee))
+  const attachmentCount = org.ticketAttachments?.get(row.uuid)?.length ?? 0
   return {
     id: row.id,
     title: row.title,
@@ -1082,6 +1140,11 @@ export function summarizeRow(row, org) {
     folderId,
     folderName: folder?.name ?? null,
     folderColor: folder?.color ?? null,
+    clusterId: cluster?.id ?? null,
+    clusterName: cluster?.name ?? null,
+    clusterColor: cluster?.color ?? null,
+    clusterScore: clusterInfo?.score ?? null,
+    attachmentCount,
     tags,
   }
 }
@@ -1116,10 +1179,12 @@ export function normalizeTagFilter(tags) {
 }
 
 export function filterAndPage(items, org, {
-  lane = "All tickets", cycleId = "", folderId = "", tags = [], tagMode = "all", assignee = "", offset = 0,
+  lane = "All tickets", cycleId = "", folderId = "", clusterId = "",
+  tags = [], tagMode = "all", assignee = "", offset = 0,
 } = {}) {
   if (typeof cycleId !== "string" || cycleId.length > 64) throw orgError("Invalid cycle filter")
   if (typeof folderId !== "string" || folderId.length > 64) throw orgError("Invalid folder filter")
+  if (typeof clusterId !== "string" || clusterId.length > 100) throw orgError("Invalid cluster filter")
   if (typeof assignee !== "string" || assignee.length > 100) throw orgError("Invalid assignee filter")
   if (!["all", "any"].includes(tagMode)) throw orgError("Invalid tag filter mode")
   const tagKeys = normalizeTagFilter(tags)
@@ -1135,18 +1200,20 @@ export function filterAndPage(items, org, {
   const statusCounts = new Map(statusList.map(s => [s.name.toLowerCase(), 0]))
   const cycleStats = new Map(org.cycles.map(c => [c.id, { total: 0, completed: 0, inProgress: 0, incomplete: 0 }]))
   const folderCounts = new Map(org.folders.map(f => [f.id, 0]))
+  const clusterStats = new Map((org.clusters ?? []).map(c => [c.id, { count: 0, openCount: 0 }]))
   const tagCounts = new Map(org.tags.map(t => [t.name.toLowerCase(), {
     name: t.name, color: t.color, count: 0, defined: true, linearCount: 0, customCount: 0,
   }]))
   const peopleCounts = new Map((org.people ?? []).map(p => [p.username.toLowerCase(), {
     ...p, count: 0, defined: true,
   }]))
-  let unassignedCycle = 0, unassignedFolder = 0, unassignedAssignee = 0
+  let unassignedCycle = 0, unassignedFolder = 0, unassignedAssignee = 0, unassignedCluster = 0
 
   const matched = []
   for (const item of items) {
     const itemCycle = org.ticketCycle.get(item.uuid) ?? null
     const itemFolder = org.ticketFolder.get(item.uuid) ?? null
+    const itemClusterId = org.ticketCluster?.get(item.uuid)?.clusterId ?? null
     const labels = parseLabels(item.labels)
     const itemTags = effectiveTags(labels, org.ticketTags.get(item.uuid), org.tagByKey)
     const rawAssignee = typeof item.assignee === "string" ? item.assignee.trim() : ""
@@ -1171,6 +1238,16 @@ export function filterAndPage(items, org, {
     if (itemFolder) {
       folderCounts.set(itemFolder, (folderCounts.get(itemFolder) ?? 0) + 1)
     } else unassignedFolder++
+
+    if (itemClusterId) {
+      const cStats = clusterStats.get(itemClusterId)
+      if (cStats) {
+        cStats.count++
+        if (!item.archived && !isTerminalStatus(item.status, statusByKey)) cStats.openCount++
+      }
+    } else if (!item.archived || org.clusterMeta?.includeArchived) {
+      unassignedCluster++
+    }
 
     if (itemAssigneeKey) {
       let pEntry = peopleCounts.get(itemAssigneeKey)
@@ -1212,6 +1289,9 @@ export function filterAndPage(items, org, {
     if (folderId) {
       if (folderId === "none" ? itemFolder !== null : itemFolder !== folderId) continue
     }
+    if (clusterId) {
+      if (clusterId === "none" ? itemClusterId !== null : itemClusterId !== clusterId) continue
+    }
     if (assigneeFilter) {
       if (assigneeFilter.toLowerCase() === "none") {
         if (itemAssigneeKey) continue
@@ -1246,6 +1326,10 @@ export function filterAndPage(items, org, {
     }
   })
   const folders = org.folders.map(f => ({ ...f, count: folderCounts.get(f.id) ?? 0 }))
+  const clusters = (org.clusters ?? []).map(c => {
+    const stats = clusterStats.get(c.id) ?? { count: 0, openCount: 0 }
+    return { ...c, count: stats.count, openCount: stats.openCount }
+  })
   const tagList = [...tagCounts.values()].map(entry => {
     const source = entry.linearCount > 0 && entry.customCount > 0 ? "both"
       : entry.linearCount > 0 ? "linear" : "custom"
@@ -1266,8 +1350,15 @@ export function filterAndPage(items, org, {
     people,
     cycles,
     folders,
+    clusters,
+    clusterMeta: org.clusterMeta ?? null,
     tags: tagList,
-    unassigned: { cycle: unassignedCycle, folder: unassignedFolder, assignee: unassignedAssignee },
+    unassigned: {
+      cycle: unassignedCycle,
+      folder: unassignedFolder,
+      assignee: unassignedAssignee,
+      cluster: unassignedCluster,
+    },
   }
 }
 
@@ -1292,7 +1383,7 @@ export function findFolder(folders, ref) {
   return found
 }
 
-export async function handleOrgAction(db, path, data) {
+export async function handleOrgAction(db, path, data, { store = null } = {}) {
   const action = data?.action
   switch (path) {
     case "/cycles":
@@ -1333,11 +1424,19 @@ export async function handleOrgAction(db, path, data) {
         case "delete": return await deletePerson(db, data.id)
         default: throw orgError("Unknown person action")
       }
+    case "/clusters":
+      return await handleClusterAction(db, data)
+    case "/attachments":
+      switch (action) {
+        case "delete":
+          return await deleteTicketAttachment(db, data.id, { ticketRef: data.ticketId, store })
+        default: throw orgError("Unknown attachment action")
+      }
     case "/ticket":
       switch (action) {
         case "create": return await createLocalTicket(db, data)
         case "update": return await updateLocalTicket(db, data)
-        case "delete": return await deleteLocalTicket(db, data.uuid || data.id)
+        case "delete": return await deleteLocalTicket(db, data.uuid || data.id, { store })
         case "comment": return await addLocalComment(db, data)
         case "set-cycle": return await setTicketCycle(db, data.id, data.cycleId)
         case "set-folder": return await setTicketFolder(db, data.id, data.folderId)

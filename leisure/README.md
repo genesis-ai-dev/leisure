@@ -108,7 +108,8 @@ individual ticket restrictions from Linear.
 
 The dashboard Worker calls your identity service through a service binding.
 It checks the session before reading D1. The browser stores the session
-token in a secure, host-only, HttpOnly cookie with a 30-minute lifetime.
+token in a secure, host-only, HttpOnly cookie with a 30-minute lifetime
+(or 30 days when **Keep me signed in** is checked).
 
 The dashboard reads the same snapshot as the CLI. If the digest changes
 while you browse, refresh the page. D1 search and the offline full-text

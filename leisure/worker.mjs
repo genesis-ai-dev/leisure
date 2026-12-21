@@ -1,5 +1,13 @@
 import { auth } from "./deployment.mjs"
 import {
+  buildAttachmentResponse, createTicketAttachment, decodeBase64Bytes, deleteTicketAttachment,
+  extractMultipartUpload, listTicketAttachments, MAX_ATTACHMENT_BYTES, r2AttachmentStore,
+  readTicketAttachment,
+} from "./attachments.mjs"
+import {
+  ensureClustersFresh, findCluster, getClusterDetail, handleClusterAction,
+} from "./clusters.mjs"
+import {
   enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
   listStatuses, loadOrgState, resolvePerson, rolloverExpiredCycles,
 } from "./organize.mjs"
@@ -44,12 +52,12 @@ async function authenticate(request, env) {
   return row ? { kind, subject, owner: row.owner || "Leisure user" } : null
 }
 
-async function readJsonBody(request) {
+async function readJsonBody(request, maxBytes = MAX_BODY) {
   const parts = []
   let size = 0
   for await (const part of request.body ?? []) {
     size += part.byteLength
-    if (size > MAX_BODY) return { error: "Request body too large", status: 413 }
+    if (size > maxBytes) return { error: "Request body too large", status: 413 }
     parts.push(part)
   }
   try {
@@ -83,6 +91,7 @@ function resolveRefs(data, org) {
 
 async function handleListIssues(db, searchParams) {
   await rolloverExpiredCycles(db)
+  await ensureClustersFresh(db)
   const org = await loadOrgState(db)
   const query = searchParams.get("query") ?? ""
   const status = searchParams.get("status") ?? searchParams.get("state") ?? ""
@@ -90,6 +99,7 @@ async function handleListIssues(db, searchParams) {
   const assignee = (searchParams.get("assignee") ?? "").trim()
   const cycleParam = (searchParams.get("cycle") ?? "").trim()
   const folderParam = (searchParams.get("folder") ?? "").trim()
+  const clusterParam = (searchParams.get("cluster") ?? "").trim()
   const tagParams = [
     ...searchParams.getAll("tag"),
     ...(searchParams.get("tags") ? searchParams.get("tags").split(",") : []),
@@ -111,6 +121,9 @@ async function handleListIssues(db, searchParams) {
   const folderId = folderParam
     ? (folderParam === "none" ? "none" : findFolder(org.folders, folderParam).id)
     : ""
+  const clusterId = clusterParam
+    ? (clusterParam === "none" ? "none" : findCluster(org.clusters, clusterParam).id)
+    : ""
   const lane = status || "All tickets"
   let index = await listUnifiedIndex(db, query)
   if (!includeArchived && lane !== "Archived") {
@@ -118,13 +131,13 @@ async function handleListIssues(db, searchParams) {
   }
 
   const firstPage = filterAndPage(index, org, {
-    lane, cycleId, folderId, tags: tagParams, tagMode, offset: 0,
+    lane, cycleId, folderId, clusterId, tags: tagParams, tagMode, offset: 0,
   })
   const allMatched = []
   for (let off = 0; off < firstPage.total; off += 50) {
     const page = off === 0
       ? firstPage
-      : filterAndPage(index, org, { lane, cycleId, folderId, tags: tagParams, tagMode, offset: off })
+      : filterAndPage(index, org, { lane, cycleId, folderId, clusterId, tags: tagParams, tagMode, offset: off })
     allMatched.push(...page.items)
   }
 
@@ -178,6 +191,73 @@ export default {
         return reply({ error: "Method not allowed" }, 405)
       }
 
+      const issueAttachmentItemMatch = /^\/v1\/issues\/([^/]+)\/attachments\/([^/]+)$/.exec(pathname)
+      if (issueAttachmentItemMatch) {
+        const ref = decodeURIComponent(issueAttachmentItemMatch[1])
+        const attachmentId = decodeURIComponent(issueAttachmentItemMatch[2])
+        if (request.method === "DELETE") {
+          return reply(await deleteTicketAttachment(db, attachmentId, {
+            ticketRef: ref,
+            store: r2AttachmentStore(env.FILES),
+          }))
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      const issueAttachmentsMatch = /^\/v1\/issues\/([^/]+)\/attachments$/.exec(pathname)
+      if (issueAttachmentsMatch) {
+        const ref = decodeURIComponent(issueAttachmentsMatch[1])
+        if (request.method === "GET") {
+          return reply(await listTicketAttachments(db, ref))
+        }
+        if (request.method === "POST") {
+          const store = r2AttachmentStore(env.FILES)
+          const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase()
+          let filename, fileType, bytes
+          if (contentType.startsWith("multipart/form-data")) {
+            const upload = await extractMultipartUpload(request)
+            filename = upload.filename
+            fileType = upload.contentType
+            bytes = upload.bytes
+          } else {
+            const maxJson = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 65536
+            const parsed = await readJsonBody(request, maxJson)
+            if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+            filename = parsed.data.filename
+            fileType = parsed.data.contentType || ""
+            bytes = decodeBase64Bytes(parsed.data.dataBase64)
+          }
+          const saved = await createTicketAttachment(db, {
+            ticketRef: ref,
+            filename,
+            contentType: fileType,
+            bytes,
+            uploadedBy: actor.owner,
+            store,
+          })
+          return reply(saved, 201)
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      const attachmentRouteMatch = /^\/v1\/attachments\/([^/]+)(\/download)?$/.exec(pathname)
+      if (attachmentRouteMatch) {
+        const attachmentId = decodeURIComponent(attachmentRouteMatch[1])
+        const isDownload = Boolean(attachmentRouteMatch[2])
+        if (request.method === "GET") {
+          const loaded = await readTicketAttachment(db, attachmentId, {
+            store: r2AttachmentStore(env.FILES),
+          })
+          return buildAttachmentResponse(loaded, { download: isDownload })
+        }
+        if (request.method === "DELETE" && !isDownload) {
+          return reply(await deleteTicketAttachment(db, attachmentId, {
+            store: r2AttachmentStore(env.FILES),
+          }))
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
       const commentMatch = /^\/v1\/issues\/([^/]+)\/comments$/.exec(pathname)
       if (commentMatch) {
         const ref = decodeURIComponent(commentMatch[1])
@@ -210,6 +290,7 @@ export default {
         if (request.method === "GET") {
           const record = await getAnyTicket(db, ref)
           if (!record) return reply({ error: "Ticket not found" }, 404)
+          await ensureClustersFresh(db)
           return reply(decorate(record, await loadOrgState(db)))
         }
         if (request.method === "PATCH") {
@@ -225,7 +306,7 @@ export default {
           return reply(decorate(updated, await loadOrgState(db)))
         }
         if (request.method === "DELETE") {
-          return reply(await deleteLocalTicket(db, ref))
+          return reply(await deleteLocalTicket(db, ref, { store: r2AttachmentStore(env.FILES) }))
         }
         return reply({ error: "Method not allowed" }, 405)
       }
@@ -268,6 +349,33 @@ export default {
       if (pathname === "/v1/projects") {
         if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
         return reply({ projects: await listProjects(db) })
+      }
+
+      if (pathname === "/v1/clusters") {
+        if (request.method === "GET") {
+          await rolloverExpiredCycles(db)
+          await ensureClustersFresh(db)
+          const org = await loadOrgState(db)
+          const summary = filterAndPage(await listUnifiedIndex(db), org, {})
+          return reply({
+            meta: org.clusterMeta,
+            clusters: summary.clusters,
+            unclustered: summary.unassigned.cluster,
+          })
+        }
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request)
+          if (parsed.error) return reply({ error: parsed.error }, parsed.status)
+          return reply(await handleClusterAction(db, parsed.data))
+        }
+        return reply({ error: "Method not allowed" }, 405)
+      }
+
+      const clusterMatch = /^\/v1\/clusters\/([^/]+)$/.exec(pathname)
+      if (clusterMatch) {
+        if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
+        await ensureClustersFresh(db)
+        return reply(await getClusterDetail(db, decodeURIComponent(clusterMatch[1])))
       }
 
       if (["/v1/cycles", "/v1/folders", "/v1/tags", "/v1/people"].includes(pathname)) {

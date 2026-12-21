@@ -24,6 +24,12 @@
       "database_id": "fe565222-5641-43c3-90c6-930ebff23974"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "aquilla-leisure-files"
+    }
+  ],
   "assets": {
     "directory": "./web",
     "binding": "ASSETS",

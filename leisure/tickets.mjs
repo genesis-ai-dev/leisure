@@ -1,6 +1,7 @@
 // Native Leisure ticket CRUD and query helpers (AQU-### naming).
 // Zero Node-only imports so the same module runs in Node.js and Cloudflare Workers.
 import { lanes } from "./page.mjs"
+import { syncClusters } from "./clusters.mjs"
 
 export const STATUSES = lanes
 export const PRIORITY_NAMES = ["None", "Urgent", "High", "Medium", "Low"]
@@ -435,6 +436,7 @@ export async function createLocalTicket(db, input, now = Date.now()) {
     await attachTags(io, uuid, tags, iso)
   }
 
+  await syncClusters(db, { now })
   return ticket
 }
 
@@ -673,6 +675,7 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
     }
   }
 
+  await syncClusters(db, { now })
   return updated
 }
 
@@ -686,10 +689,11 @@ export async function addLocalComment(db, input, now = Date.now()) {
     comment = { id: globalThis.crypto.randomUUID(), author, body, createdAt: iso }
     return { ...ticket, source: "leisure", comments: [...(ticket.comments ?? []), comment], updatedAt: iso }
   })
+  await syncClusters(db, { now })
   return { id: updated.id, uuid, comment, ticket: updated }
 }
 
-export async function deleteLocalTicket(db, ref) {
+export async function deleteLocalTicket(db, ref, { store = null } = {}) {
   const { number, uuid: parsedUuid } = parseTicketRef(ref)
   if (number == null && !parsedUuid) throw ticketError("Ticket ID is required")
   const io = adapter(db)
@@ -708,10 +712,27 @@ export async function deleteLocalTicket(db, ref) {
   }
   if (!row) throw ticketError("Ticket not found", 404)
   const ticket = JSON.parse(row.payload)
+  const attachmentRows = await safeAll(io,
+    "SELECT id, storage, storage_key FROM ticket_attachments WHERE ticket_uuid=?",
+    row.uuid,
+  )
   await io.run("DELETE FROM ticket_cycles WHERE uuid=?", row.uuid)
   await io.run("DELETE FROM ticket_folders WHERE uuid=?", row.uuid)
   await io.run("DELETE FROM ticket_tags WHERE uuid=?", row.uuid)
+  if (attachmentRows.length) {
+    await io.run("DELETE FROM ticket_attachments WHERE ticket_uuid=?", row.uuid)
+    if (store && typeof store.delete === "function") {
+      for (const att of attachmentRows) {
+        if (att.storage !== "inline" && att.storage_key) {
+          try {
+            await store.delete(att.storage_key)
+          } catch { /* ignore storage cleanup errors */ }
+        }
+      }
+    }
+  }
   await io.run("DELETE FROM local_tickets WHERE uuid=?", row.uuid)
+  await syncClusters(db)
   return { id: ticket.id, uuid: row.uuid, deleted: true }
 }
 
@@ -1002,7 +1023,11 @@ export async function claimLocalTicket(db, input = {}, org, now = Date.now()) {
     }
   })
 
-  if (requested) return { claimed: true, ticket: (await claim(requested)).ticket }
+  if (requested) {
+    const res = await claim(requested)
+    await syncClusters(db, { now })
+    return { claimed: true, ticket: res.ticket }
+  }
 
   const tried = new Set()
   let queue = { eligible: 0, held: [] }
@@ -1016,7 +1041,9 @@ export async function claimLocalTicket(db, input = {}, org, now = Date.now()) {
     }
     tried.add(candidate.id)
     try {
-      return { claimed: true, ticket: (await claim(candidate.id)).ticket }
+      const res = await claim(candidate.id)
+      await syncClusters(db, { now })
+      return { claimed: true, ticket: res.ticket }
     } catch (err) {
       // Lost the race for this ticket: try the next candidate.
       if (err?.status !== 409) throw err

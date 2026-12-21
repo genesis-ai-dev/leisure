@@ -1,9 +1,9 @@
 import { site } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 import {
-  DEFAULT_STATUSES, findPerson, priorityValue, renderAvatarPreview, renderContextBar, renderCycles,
-  renderDetail, renderFilterBar, renderFolders, renderLanes, renderList, renderManagePanel,
-  renderPeople, renderSwatches, renderTags,
+  DEFAULT_STATUSES, findPerson, formatFileSize, priorityValue, renderAvatarPreview, renderClusters,
+  renderContextBar, renderCycles, renderDetail, renderFilterBar, renderFolders, renderLanes,
+  renderList, renderManagePanel, renderPendingAttachments, renderPeople, renderSwatches, renderTags,
 } from "./views.mjs"
 
 const el = id => document.getElementById(id)
@@ -17,6 +17,7 @@ const tagDialog = el("tag-dialog")
 const statusDialog = el("status-dialog")
 const personDialog = el("person-dialog")
 const manageDialog = el("manage-dialog")
+const lightboxDialog = el("attachment-lightbox")
 const hosted = location.origin === site
 const key = !hosted && (location.hash.slice(1) || sessionStorage.getItem("launch"))
 const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
@@ -24,19 +25,22 @@ const sessions = hosted && typeof BroadcastChannel !== "undefined" ?
 history.replaceState(null, "", "/")
 if (key) sessionStorage.setItem("launch", key)
 
-let lane = "All tickets", cycleId = "", folderId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
-let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], editable = false
+let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
+let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false
 let rows = [], selected, currentTicket = null, digest
-let listing = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, timer
+let listing = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
 let freshness, loadedQuery, idle
 let folderColor = "pine", tagColor = "slate", statusColor = "slate", personColor = "pine"
 let personAvatarData = "", rolloverFromId = ""
 let manageTab = "cycles", manageFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
+let confirmDeleteAttachmentId = "", pendingTicketFiles = [], lightboxAttachment = null
+const attachmentBlobUrls = new Map()
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 const ORG_BUTTON_IDS = [
   "new-ticket", "new-status", "manage-statuses", "new-person", "manage-people",
   "new-cycle", "new-folder", "new-tag",
-  "manage-cycles", "manage-folders", "manage-tags",
+  "manage-cycles", "manage-folders", "manage-tags", "manage-clusters",
 ]
 
 const RAIL_SECTIONS = {
@@ -45,6 +49,7 @@ const RAIL_SECTIONS = {
   cycles: "cycles-nav",
   folders: "folders-nav",
   tags: "tags-nav",
+  clusters: "clusters-nav",
 }
 
 function setRailSection(name, open) {
@@ -64,9 +69,212 @@ function resetRailSections() {
 
 function detailContext(extra = {}) {
   return {
-    statuses, people, cycles, folders, editable,
+    statuses, people, cycles, folders, editable, hosted,
+    attachmentUrls: attachmentBlobUrls,
     confirmDeleteTicket: confirmDeleteTicketId,
+    confirmDeleteAttachment: confirmDeleteAttachmentId,
     ...extra,
+  }
+}
+
+function revokePendingTicketFiles() {
+  for (const item of pendingTicketFiles) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+  }
+  pendingTicketFiles = []
+  renderPendingAttachments("ticket-pending-attachments", [])
+}
+
+function revokeAllAttachmentBlobs() {
+  for (const url of attachmentBlobUrls.values()) {
+    URL.revokeObjectURL(url)
+  }
+  attachmentBlobUrls.clear()
+}
+
+function normalizeUploadFile(file) {
+  if (!file) return null
+  if (file.name && file.name !== "image.png") return file
+  const ext = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+  }[file.type] || ""
+  if (!ext && file.name) return file
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)
+  const name = ext ? `screenshot-${stamp}.${ext}` : (file.name || `attachment-${stamp}`)
+  return new File([file], name, { type: file.type || "application/octet-stream" })
+}
+
+function addPendingTicketFiles(fileList) {
+  const errEl = el("ticket-error")
+  for (const raw of Array.from(fileList ?? [])) {
+    const file = normalizeUploadFile(raw)
+    if (!file) continue
+    if (file.size === 0) {
+      if (errEl) errEl.textContent = `${file.name} is empty and cannot be attached.`
+      continue
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      if (errEl) errEl.textContent = `${file.name} exceeds the 20 MB attachment limit.`
+      continue
+    }
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const isImage = /^image\/(png|jpeg|webp|gif|avif)$/.test(file.type)
+    const previewUrl = isImage ? URL.createObjectURL(file) : ""
+    pendingTicketFiles = [...pendingTicketFiles, { id, file, previewUrl }]
+  }
+  renderPendingAttachments("ticket-pending-attachments", pendingTicketFiles)
+}
+
+async function ensureAttachmentBlobUrl(attachmentId) {
+  if (hosted) return `/attachments/${attachmentId}`
+  if (attachmentBlobUrls.has(attachmentId)) return attachmentBlobUrls.get(attachmentId)
+  const response = await fetch(`/attachments/${attachmentId}`, {
+    method: "GET",
+    credentials: "omit",
+    redirect: "error",
+    headers: { Authorization: "Bearer " + key },
+  })
+  if (!response.ok) throw new Error(String(response.status))
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  attachmentBlobUrls.set(attachmentId, url)
+  return url
+}
+
+function hydrateAttachmentImages() {
+  if (hosted) return
+  for (const img of el("detail").querySelectorAll("img[data-attachment-id]")) {
+    const id = img.dataset.attachmentId
+    if (!id || img.getAttribute("src")) continue
+    ensureAttachmentBlobUrl(id).then(url => {
+      if (img.isConnected && img.dataset.attachmentId === id) img.src = url
+    }).catch(() => { /* ignore broken or revoked preview */ })
+  }
+}
+
+async function uploadSingleAttachment(ticketId, rawFile) {
+  const file = normalizeUploadFile(rawFile)
+  if (!file || file.size === 0) {
+    const err = new Error("400")
+    err.detail = "Attachment file is empty."
+    throw err
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    const err = new Error("413")
+    err.detail = `${file.name} exceeds the 20 MB limit.`
+    throw err
+  }
+  const form = new FormData()
+  form.append("ticketId", ticketId)
+  form.append("file", file, file.name)
+  const response = await fetch("/attachments/upload", {
+    method: "POST",
+    credentials: hosted ? "same-origin" : "omit",
+    redirect: "error",
+    headers: hosted ? {} : { Authorization: "Bearer " + key },
+    body: form,
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const err = new Error(String(response.status))
+    err.detail = payload?.error || "Could not upload attachment."
+    throw err
+  }
+  return payload
+}
+
+async function uploadFilesToTicket(ticketId, fileList) {
+  const files = Array.from(fileList ?? []).filter(Boolean)
+  if (!files.length || !ticketId) return
+  ticketMutation++
+  let uploaded = 0
+  let lastAttachment = null
+  try {
+    for (let i = 0; i < files.length; i++) {
+      el("status").textContent = files.length > 1
+        ? `Uploading attachment ${i + 1} of ${files.length}…`
+        : `Uploading ${files[i].name || "attachment"}…`
+      const res = await uploadSingleAttachment(ticketId, files[i])
+      if (res?.attachment) {
+        uploaded++
+        lastAttachment = res.attachment
+        if (currentTicket && currentTicket.id === ticketId) {
+          currentTicket = {
+            ...currentTicket,
+            attachments: [...(currentTicket.attachments ?? []), res.attachment],
+          }
+          renderDetail(currentTicket, detailContext({ preserveState: true, forceOpenAttachments: true }))
+          hydrateAttachmentImages()
+        }
+      }
+    }
+    const msg = uploaded === 1 && lastAttachment
+      ? `Attached ${lastAttachment.filename} to ${ticketId}.`
+      : `Attached ${uploaded} file(s) to ${ticketId}.`
+    await load({ silent: true, preserve: true, refreshDetail: true, statusMessage: msg })
+  } catch (error) {
+    problem(error)
+  }
+}
+
+async function downloadAttachmentById(attachmentId, filename = "attachment") {
+  try {
+    if (hosted) {
+      const a = document.createElement("a")
+      a.href = `/attachments/${attachmentId}/download`
+      a.download = filename
+      document.body.append(a)
+      a.click()
+      a.remove()
+      return
+    }
+    const response = await fetch(`/attachments/${attachmentId}/download`, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+      headers: { Authorization: "Bearer " + key },
+    })
+    if (!response.ok) {
+      const err = new Error(String(response.status))
+      err.detail = "Could not download attachment."
+      throw err
+    }
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = filename
+    document.body.append(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    problem(error)
+  }
+}
+
+async function openAttachmentLightbox(attachment) {
+  if (!attachment) return
+  lightboxAttachment = attachment
+  el("lightbox-title").textContent = attachment.filename || attachment.title || "Attachment"
+  el("lightbox-info").textContent = [
+    formatFileSize(attachment.size),
+    attachment.contentType,
+  ].filter(Boolean).join(" · ")
+  const img = el("lightbox-img")
+  img.alt = attachment.filename || attachment.title || "Attachment"
+  img.removeAttribute("src")
+  lightboxDialog.showModal()
+  try {
+    const src = await ensureAttachmentBlobUrl(attachment.id)
+    if (lightboxAttachment?.id === attachment.id) img.src = src
+  } catch (error) {
+    lightboxDialog.close()
+    problem(error)
   }
 }
 
@@ -143,8 +351,10 @@ async function api(path, data = {}) {
     error.detail = payload?.error || ""
     throw error
   }
+  if (path === "login" || path === "list") keepSignedIn = Boolean(payload?.keepSignedIn)
+  else if (path === "logout") keepSignedIn = false
   clearTimeout(idle)
-  if (path !== "logout") idle = setTimeout(() => {
+  if (path !== "logout" && !keepSignedIn) idle = setTimeout(() => {
     if (hosted) return signIn()
     clear()
     sessionStorage.removeItem("launch")
@@ -156,16 +366,32 @@ async function api(path, data = {}) {
 function closeOrgDialogs() {
   for (const d of [
     ticketDialog, cycleDialog, rolloverDialog, folderDialog, tagDialog,
-    statusDialog, personDialog, manageDialog,
+    statusDialog, personDialog, manageDialog, lightboxDialog,
   ]) {
     if (d.open) d.close()
   }
+  revokePendingTicketFiles()
   confirmDeleteKey = ""
   confirmDeleteTicketId = ""
+  confirmDeleteAttachmentId = ""
+  lightboxAttachment = null
+}
+
+function setPasswordVisible(visible) {
+  const input = el("password")
+  const toggle = el("password-toggle")
+  if (!input || !toggle) return
+  const show = Boolean(visible)
+  input.type = show ? "text" : "password"
+  toggle.setAttribute("aria-pressed", String(show))
+  const label = show ? "Hide password" : "Show password"
+  toggle.setAttribute("aria-label", label)
+  toggle.title = label
 }
 
 function signIn(message = "") {
   clear()
+  setPasswordVisible(false)
   el("message").textContent = message
   if (!dialog.open) dialog.showModal()
 }
@@ -183,14 +409,21 @@ function clear() {
   cycles = []
   folders = []
   tags = []
+  clusters = []
+  clusterMeta = null
+  unclusteredCount = 0
   editable = false
   selected = digest = freshness = null
   currentTicket = null
   confirmDeleteTicketId = ""
+  confirmDeleteAttachmentId = ""
+  revokeAllAttachmentBlobs()
   signedIn = false
+  keepSignedIn = false
   lane = "All tickets"
   cycleId = ""
   folderId = ""
+  clusterId = ""
   assigneeFilter = ""
   selectedTags = []
   tagMode = "all"
@@ -209,8 +442,9 @@ function clear() {
   renderCycles([], "")
   renderFolders([], "")
   renderTags([], [])
-  renderContextBar({ cycle: null, folder: null, tag: null, person: null, editable: false, cycleCount: 0 })
-  renderFilterBar({ cycle: null, folder: null, cycleId: "", folderId: "", assignee: "", person: null, selectedTags: [], tagMode })
+  renderClusters([], "", 0)
+  renderContextBar({ cycle: null, folder: null, cluster: null, clusterId: "", tag: null, person: null, editable: false, cycleCount: 0 })
+  renderFilterBar({ cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, selectedTags: [], tagMode })
   renderList([], null, { statuses, people })
   renderDetail(null)
 }
@@ -223,6 +457,8 @@ function problem(error) {
     el("status").textContent = error.detail || "Tickets changed. Refresh to load the latest copy."
   } else if (error.message === "400" || error.message === "404") {
     el("status").textContent = error.detail || "No ticket found or invalid search. Try 1 to 40 words."
+  } else if (error.message === "413") {
+    el("status").textContent = error.detail || "Attachment is too large (maximum 20 MB)."
   } else if (error.message === "403") {
     el("status").textContent = error.detail || "This session is read-only."
   } else {
@@ -282,6 +518,7 @@ function applyTicketPatch(updated, options = {}) {
     listWrap.scrollTop = scrollTop
   }
   renderDetail(currentTicket, detailContext({ preserveState: true, ...options }))
+  hydrateAttachmentImages()
 }
 
 async function select(id, open = true, {
@@ -291,6 +528,7 @@ async function select(id, open = true, {
   const sameTicket = Boolean(id && currentTicket?.id === id)
   selected = id
   confirmDeleteTicketId = ""
+  confirmDeleteAttachmentId = ""
   document.body.dataset.detail = String(open)
   el("list").querySelector("[aria-current]")?.removeAttribute("aria-current")
   const row = Array.from(el("list").children).find(item => item.dataset.id === id)
@@ -317,6 +555,7 @@ async function select(id, open = true, {
       clearCommentDraft,
       clearTagDraft,
     }))
+    hydrateAttachmentImages()
     if (!silent) el("status").textContent = ""
   } catch (error) {
     if (version !== reading) return
@@ -346,7 +585,7 @@ async function load({
   if (!silent) el("status").textContent = refresh ? "Refreshing tickets…" : ""
   try {
     const data = await api("list", {
-      query, lane, cycleId, folderId, assignee: assigneeFilter, tags: selectedTags, tagMode,
+      query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter, tags: selectedTags, tagMode,
       offset: more ? rows.length : 0,
       digest: more ? digest : undefined, refresh,
     })
@@ -363,6 +602,9 @@ async function load({
     cycles = data.cycles ?? []
     folders = data.folders ?? []
     tags = data.tags ?? []
+    clusters = data.clusters ?? []
+    clusterMeta = data.clusterMeta ?? null
+    unclusteredCount = data.unassigned?.cluster ?? 0
     const orgChanged = silent && JSON.stringify([statuses, people, cycles, folders]) !== prevOrgSig
     if (lane !== "All tickets" && lane !== "Archived" &&
         !data.lanes?.some(l => l.name === lane)) {
@@ -370,6 +612,7 @@ async function load({
     }
     if (cycleId && cycleId !== "none" && !cycles.some(c => c.id === cycleId)) cycleId = ""
     if (folderId && folderId !== "none" && !folders.some(f => f.id === folderId)) folderId = ""
+    if (clusterId && clusterId !== "none" && !clusters.some(c => c.id === clusterId)) clusterId = ""
     if (assigneeFilter && assigneeFilter !== "none") {
       const matched = findPerson(people, assigneeFilter)
       if (matched) assigneeFilter = matched.username
@@ -380,6 +623,7 @@ async function load({
     }
     const activeCycle = cycles.find(c => c.id === cycleId) ?? null
     const activeFolder = folders.find(f => f.id === folderId) ?? null
+    const activeCluster = clusters.find(c => c.id === clusterId) ?? null
     const activePerson = assigneeFilter && assigneeFilter !== "none"
       ? (findPerson(people, assigneeFilter) ?? null) : null
     const activeTag = selectedTags.length === 1
@@ -389,7 +633,9 @@ async function load({
     showFreshness()
     el("account").textContent = account ? "Sign out" : "This device"
     for (const id of ORG_BUTTON_IDS) el(id).hidden = !editable
-    el("heading").textContent = activeCycle?.name || activeFolder?.name || activePerson?.username || lane
+    el("heading").textContent = activeCycle?.name || activeFolder?.name ||
+      activeCluster?.name || (clusterId === "none" ? "Unclustered tickets" : "") ||
+      activePerson?.username || lane
     el("count").textContent = data.total.toLocaleString()
     rows = more ? [...rows, ...data.rows] : data.rows
     renderLanes(data.lanes, lane, statuses)
@@ -397,12 +643,14 @@ async function load({
     renderCycles(cycles, cycleId)
     renderFolders(folders, folderId)
     renderTags(tags, selectedTags)
+    renderClusters(clusters, clusterId, unclusteredCount)
     renderContextBar({
-      cycle: activeCycle, folder: activeFolder, tag: activeTag, person: activePerson,
-      editable, cycleCount: cycles.length,
+      cycle: activeCycle, folder: activeFolder, cluster: activeCluster, clusterId,
+      tag: activeTag, person: activePerson, editable, cycleCount: cycles.length,
     })
     renderFilterBar({
-      cycle: activeCycle, folder: activeFolder, cycleId, folderId,
+      cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
+      cycleId, folderId, clusterId,
       assignee: assigneeFilter, person: activePerson, selectedTags, tagMode,
     })
     if (manageDialog.open) refreshManageDialog()
@@ -429,6 +677,7 @@ async function load({
         } else if (orgChanged && id === selected && currentTicket?.id === id) {
           // Re-sync dropdown options (e.g., after statuses/people/cycles/folders changed) in place without flashing
           renderDetail(currentTicket, detailContext({ preserveState: true }))
+          hydrateAttachmentImages()
         }
       } else {
         await select(id, show && keep)
@@ -536,6 +785,8 @@ function openTicketModal(ticket = null) {
 
   el("ticket-tags-field").hidden = editing
   el("ticket-tags").value = ""
+  revokePendingTicketFiles()
+  el("ticket-attachment-input").value = ""
   ticketDialog.showModal()
   el("ticket-title").focus()
 }
@@ -594,7 +845,7 @@ function formatRollovers(rollovers) {
 function refreshManageDialog() {
   renderManagePanel({
     tab: manageTab, statuses, people, cycles, folders, tags,
-    filter: manageFilter, confirmKey: confirmDeleteKey,
+    clusters, clusterMeta, filter: manageFilter, confirmKey: confirmDeleteKey,
   })
 }
 
@@ -710,6 +961,19 @@ async function deletePersonById(id) {
   await load({ silent: true, preserve: true, refreshDetail: true })
 }
 
+async function recomputeClustersNow(includeArchived) {
+  const payload = {
+    action: "recompute",
+    ...(typeof includeArchived === "boolean" ? { includeArchived } : {}),
+  }
+  const res = await api("clusters", payload)
+  const count = res?.meta?.clusterCount ?? res?.clusters?.length ?? 0
+  await load({
+    silent: true, preserve: true, refreshDetail: true,
+    statusMessage: `Cluster analysis updated (${count} cluster${count === 1 ? "" : "s"}).`,
+  })
+}
+
 el("refresh").onclick = () => load({ refresh: true })
 el("more").onclick = () => load({ more: true })
 el("new-ticket").onclick = () => openTicketModal()
@@ -718,7 +982,9 @@ el("new-person").onclick = () => openPersonModal()
 el("new-cycle").onclick = () => openCycleModal()
 el("new-folder").onclick = () => openFolderModal()
 el("new-tag").onclick = () => openTagModal()
-for (const id of ["manage-statuses", "manage-people", "manage-cycles", "manage-folders", "manage-tags"]) {
+for (const id of [
+  "manage-statuses", "manage-people", "manage-cycles", "manage-folders", "manage-tags", "manage-clusters",
+]) {
   el(id).onclick = () => openManageModal(el(id).dataset.openManage)
 }
 
@@ -771,6 +1037,15 @@ el("tags-nav").onclick = event => {
   if (button) toggleTagFilter(button.dataset.filterTag)
 }
 
+el("clusters-nav").onclick = event => {
+  const button = event.target.closest("[data-cluster]")
+  if (!button) return
+  clusterId = clusterId === button.dataset.cluster ? "" : button.dataset.cluster
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load()
+}
+
 el("context-bar").onclick = async event => {
   const editPersonId = event.target.closest("[data-edit-person-id]")
   if (editPersonId) {
@@ -819,6 +1094,12 @@ el("context-bar").onclick = async event => {
     try {
       await deleteTagByName(delTag.dataset.deleteTag)
     } catch (error) { problem(error) }
+    return
+  }
+  if (event.target.closest("[data-recompute-clusters]")) {
+    try {
+      await recomputeClustersNow()
+    } catch (error) { problem(error) }
   }
 }
 
@@ -835,6 +1116,10 @@ el("filter-bar").onclick = event => {
     folderId = ""
     return void load()
   }
+  if (event.target.closest("[data-clear-cluster]")) {
+    clusterId = ""
+    return void load()
+  }
   const tagBtn = event.target.closest("[data-filter-tag]")
   if (tagBtn) return toggleTagFilter(tagBtn.dataset.filterTag)
   if (event.target.closest("[data-toggle-tag-mode]")) {
@@ -844,6 +1129,7 @@ el("filter-bar").onclick = event => {
   if (event.target.closest("[data-clear-filters]")) {
     cycleId = ""
     folderId = ""
+    clusterId = ""
     assigneeFilter = ""
     selectedTags = []
     tagMode = "all"
@@ -922,6 +1208,13 @@ el("workspace").addEventListener("click", async event => {
   const detailFolder = event.target.closest("#detail [data-folder]")
   if (detailFolder) {
     folderId = detailFolder.dataset.folder
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const detailCluster = event.target.closest("#detail [data-cluster]")
+  if (detailCluster) {
+    clusterId = detailCluster.dataset.cluster
+    setRailSection("clusters", true)
     document.body.dataset.detail = "false"
     return void load()
   }
@@ -1017,6 +1310,57 @@ document.addEventListener("click", event => {
 })
 
 el("detail").addEventListener("click", async event => {
+  const attachTrigger = event.target.closest("[data-attach-trigger]")
+  if (attachTrigger) {
+    const fileInput = el("detail").querySelector("[data-attach-file-input]")
+    if (fileInput) fileInput.click()
+    return
+  }
+  const previewBtn = event.target.closest("[data-preview-attachment]")
+  if (previewBtn) {
+    const attId = previewBtn.dataset.previewAttachment
+    const item = (currentTicket?.attachments ?? []).find(a => a.id === attId)
+    if (item) await openAttachmentLightbox(item)
+    return
+  }
+  const downloadBtn = event.target.closest("[data-download-attachment]")
+  if (downloadBtn) {
+    await downloadAttachmentById(downloadBtn.dataset.downloadAttachment, downloadBtn.dataset.filename)
+    return
+  }
+  const deleteAtt = event.target.closest("[data-delete-attachment]")
+  if (deleteAtt) {
+    const attId = deleteAtt.dataset.deleteAttachment
+    const ticketId = deleteAtt.dataset.ticketId
+    if (confirmDeleteAttachmentId !== attId) {
+      confirmDeleteAttachmentId = attId
+      if (currentTicket) {
+        renderDetail(currentTicket, detailContext({ preserveState: true }))
+        hydrateAttachmentImages()
+      }
+      return
+    }
+    ticketMutation++
+    try {
+      await api("attachments", { action: "delete", id: attId, ticketId })
+      confirmDeleteAttachmentId = ""
+      const cached = attachmentBlobUrls.get(attId)
+      if (cached) {
+        URL.revokeObjectURL(cached)
+        attachmentBlobUrls.delete(attId)
+      }
+      if (currentTicket && currentTicket.id === ticketId) {
+        currentTicket = {
+          ...currentTicket,
+          attachments: (currentTicket.attachments ?? []).filter(a => a.id !== attId),
+        }
+        renderDetail(currentTicket, detailContext({ preserveState: true }))
+        hydrateAttachmentImages()
+      }
+      await load({ silent: true, preserve: true, refreshDetail: true, statusMessage: "Deleted attachment." })
+    } catch (error) { problem(error) }
+    return
+  }
   const trigger = event.target.closest("[data-prop-trigger]")
   if (trigger) {
     const menu = trigger.parentElement?.querySelector(".prop-menu")
@@ -1116,14 +1460,110 @@ el("detail").addEventListener("submit", async event => {
   } catch (error) { problem(error) }
 })
 
+el("detail").addEventListener("change", async event => {
+  const fileInput = event.target.closest("[data-attach-file-input]")
+  if (!fileInput || !fileInput.files?.length) return
+  const ticketId = fileInput.dataset.attachFileInput
+  const files = Array.from(fileInput.files)
+  fileInput.value = ""
+  await uploadFilesToTicket(ticketId, files)
+})
+
+el("detail").addEventListener("dragover", event => {
+  if (!editable || !currentTicket || !event.dataTransfer?.types?.includes("Files")) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = "copy"
+  el("detail").classList.add("is-drag-over")
+})
+
+el("detail").addEventListener("dragleave", event => {
+  if (!el("detail").contains(event.relatedTarget)) {
+    el("detail").classList.remove("is-drag-over")
+  }
+})
+
+el("detail").addEventListener("drop", async event => {
+  el("detail").classList.remove("is-drag-over")
+  if (!editable || !currentTicket || !event.dataTransfer?.files?.length) return
+  event.preventDefault()
+  await uploadFilesToTicket(currentTicket.id, event.dataTransfer.files)
+})
+
 // Modal forms
-el("ticket-cancel").onclick = () => ticketDialog.close()
+el("lightbox-close").onclick = () => lightboxDialog.close()
+lightboxDialog.onclose = () => {
+  lightboxAttachment = null
+  el("lightbox-img").removeAttribute("src")
+}
+el("lightbox-download").onclick = () => {
+  if (lightboxAttachment) {
+    void downloadAttachmentById(lightboxAttachment.id, lightboxAttachment.filename || lightboxAttachment.title)
+  }
+}
+
+el("ticket-attachment-input").onchange = event => {
+  if (event.target.files?.length) {
+    addPendingTicketFiles(event.target.files)
+    event.target.value = ""
+  }
+}
+el("ticket-pending-attachments").onclick = event => {
+  const removeBtn = event.target.closest("[data-remove-pending-attachment]")
+  if (!removeBtn) return
+  const removeId = removeBtn.dataset.removePendingAttachment
+  const target = pendingTicketFiles.find(item => item.id === removeId)
+  if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+  pendingTicketFiles = pendingTicketFiles.filter(item => item.id !== removeId)
+  renderPendingAttachments("ticket-pending-attachments", pendingTicketFiles)
+}
+el("ticket-attachments-field").addEventListener("dragover", event => {
+  if (!event.dataTransfer?.types?.includes("Files")) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = "copy"
+  el("ticket-attachments-field").classList.add("is-drag-over")
+})
+el("ticket-attachments-field").addEventListener("dragleave", event => {
+  if (!el("ticket-attachments-field").contains(event.relatedTarget)) {
+    el("ticket-attachments-field").classList.remove("is-drag-over")
+  }
+})
+el("ticket-attachments-field").addEventListener("drop", event => {
+  el("ticket-attachments-field").classList.remove("is-drag-over")
+  if (!event.dataTransfer?.files?.length) return
+  event.preventDefault()
+  addPendingTicketFiles(event.dataTransfer.files)
+})
+
+document.addEventListener("paste", event => {
+  if (!editable) return
+  const items = Array.from(event.clipboardData?.items ?? [])
+  const files = items
+    .filter(item => item.kind === "file")
+    .map(item => item.getAsFile())
+    .filter(Boolean)
+  if (!files.length) return
+  if (ticketDialog.open) {
+    event.preventDefault()
+    addPendingTicketFiles(files)
+    return
+  }
+  if (document.querySelector("dialog[open]") || !currentTicket) return
+  event.preventDefault()
+  void uploadFilesToTicket(currentTicket.id, files)
+})
+
+el("ticket-cancel").onclick = () => {
+  revokePendingTicketFiles()
+  ticketDialog.close()
+}
+ticketDialog.onclose = () => revokePendingTicketFiles()
 el("ticket-desc-write").onclick = () => setTicketDescMode("write")
 el("ticket-desc-preview-tab").onclick = () => setTicketDescMode("preview")
 el("ticket-form").onsubmit = async event => {
   event.preventDefault()
   el("ticket-error").textContent = ""
   const uuid = el("ticket-uuid").value
+  const queued = pendingTicketFiles.map(item => item.file)
   const payload = {
     action: uuid ? "update" : "create",
     ...(uuid ? { uuid } : {}),
@@ -1139,19 +1579,35 @@ el("ticket-form").onsubmit = async event => {
   }
   try {
     const saved = await api("ticket", payload)
+    let uploadWarning = ""
+    if (saved?.id && queued.length) {
+      let ok = 0
+      for (const file of queued) {
+        try {
+          await uploadSingleAttachment(saved.id, file)
+          ok++
+        } catch (err) {
+          uploadWarning = err.detail || "Some attachments could not be uploaded."
+        }
+      }
+      if (ok && !uploadWarning) {
+        uploadWarning = ok === 1 ? " Attached 1 file." : ` Attached ${ok} files.`
+      }
+    }
+    revokePendingTicketFiles()
     ticketDialog.close()
     if (!uuid && saved?.id) {
       if (lane !== "All tickets" && lane !== saved.status) lane = "All tickets"
       selected = saved.id
       document.body.dataset.detail = "true"
       await load({ preserve: true })
-      el("status").textContent = `Created ${saved.id}.`
+      el("status").textContent = `Created ${saved.id}.${uploadWarning}`
     } else {
       ticketMutation++
       applyTicketPatch(saved)
       await load({
         silent: true, preserve: true, refreshDetail: true,
-        statusMessage: saved?.id ? `Updated ${saved.id}.` : "",
+        statusMessage: saved?.id ? `Updated ${saved.id}.${uploadWarning}` : uploadWarning.trim(),
       })
     }
   } catch (error) {
@@ -1382,13 +1838,21 @@ el("manage-filter").oninput = event => {
   confirmDeleteKey = ""
   refreshManageDialog()
 }
-el("manage-new").onclick = event => {
+el("manage-new").onclick = async event => {
   const kind = event.currentTarget.dataset.manageNew
   if (kind === "status") openStatusModal()
   else if (kind === "person") openPersonModal()
   else if (kind === "cycle") openCycleModal()
   else if (kind === "folder") openFolderModal()
   else if (kind === "tag") openTagModal()
+  else if (kind === "recompute-clusters") {
+    el("manage-error").textContent = ""
+    try {
+      await recomputeClustersNow()
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not recompute clusters."
+    }
+  }
 }
 manageDialog.addEventListener("click", async event => {
   const tabBtn = event.target.closest("[data-manage-tab]")
@@ -1498,6 +1962,24 @@ manageDialog.addEventListener("click", async event => {
     manageDialog.close()
     document.body.dataset.detail = "false"
     return void load()
+  }
+  const viewCluster = event.target.closest("[data-manage-filter-cluster]")
+  if (viewCluster) {
+    clusterId = viewCluster.dataset.manageFilterCluster
+    setRailSection("clusters", true)
+    manageDialog.close()
+    document.body.dataset.detail = "false"
+    return void load()
+  }
+  const toggleClusterArch = event.target.closest("[data-toggle-cluster-archived]")
+  if (toggleClusterArch) {
+    el("manage-error").textContent = ""
+    try {
+      await recomputeClustersNow(toggleClusterArch.dataset.toggleClusterArchived === "true")
+    } catch (error) {
+      el("manage-error").textContent = error.detail || "Could not update cluster scope."
+    }
+    return
   }
   const viewTag = event.target.closest("[data-manage-filter-tag]")
   if (viewTag) {
@@ -1657,19 +2139,29 @@ el("account").onclick = async () => {
     } catch (error) { problem(error) }
   } else dialog.showModal()
 }
+el("password-toggle").onclick = () => {
+  setPasswordVisible(el("password").type === "password")
+}
 el("cancel").onclick = () => dialog.close()
 dialog.onclose = () => {
   el("login").reset()
+  setPasswordVisible(false)
   el("message").textContent = ""
 }
 el("login").onsubmit = async event => {
   event.preventDefault()
-  el("submit").disabled = el("cancel").disabled = true
+  el("submit").disabled = el("cancel").disabled =
+    el("password-toggle").disabled = el("keep-signed-in").disabled = true
   el("message").textContent = hosted ? "Checking dev access…" :
     "Checking access and downloading tickets…"
   try {
-    const submit = api("login", { username: el("user").value, password: el("password").value })
+    const submit = api("login", {
+      username: el("user").value,
+      password: el("password").value,
+      keepSignedIn: el("keep-signed-in").checked,
+    })
     el("password").value = ""
+    setPasswordVisible(false)
     await submit
     dialog.close()
     await load()
@@ -1680,7 +2172,8 @@ el("login").onsubmit = async event => {
       error.message === "401" ? "Check your sign-in details and dev access." :
       "Could not reach Leisure. Try again in a moment."
   } finally {
-    el("submit").disabled = el("cancel").disabled = false
+    el("submit").disabled = el("cancel").disabled =
+      el("password-toggle").disabled = el("keep-signed-in").disabled = false
   }
 }
 dialog.oncancel = event => { if (hosted || el("submit").disabled) event.preventDefault() }
@@ -1694,6 +2187,7 @@ if (hosted) {
   window.addEventListener("pagehide", () => {
     clear()
     el("login").reset()
+    setPasswordVisible(false)
   })
   window.addEventListener("pageshow", event => {
     if (event.persisted && !dialog.open) void load()

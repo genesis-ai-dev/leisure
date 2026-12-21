@@ -34,10 +34,13 @@ Available MCP tools:
 | Tool | Purpose |
 | --- | --- |
 | `get_issue` | Fetch a ticket by `AQU-###` or UUID (includes comments, tags, relations, `gitBranchName`). |
-| `list_issues` | Filter/search tickets by `query`, `status`/`state`, `project`, `assignee`, `labels`/`tags`, `cycle`, `folder`. |
+| `list_issues` | Filter/search tickets by `query`, `status`/`state`, `project`, `assignee`, `labels`/`tags`, `cycle`, `folder`, `cluster`. |
 | `save_issue` | Create a new ticket (omit `id`) or update an existing ticket (`id` provided). On update, `links` attaches links such as the pull request, `expectedStatus` makes the update conditional, and `comment` stores a comment in the same write. |
 | `save_comment` | Post a Markdown comment on a ticket (`issueId`, `body`, optional `author`). |
 | `list_comments` | List comments on a ticket. |
+| `list_attachments` | List uploaded file and screenshot attachments on a ticket. |
+| `upload_attachment` | Attach a screenshot or file to a ticket (`issueId`, `filePath` or `dataBase64` + `filename`). |
+| `delete_attachment` | Delete a file attachment by ID (`id`, optional `issueId`). |
 | `delete_issue` | Delete a native Leisure ticket (historical archive rows must be archived or canceled instead). |
 | `get_next_issue` | Preview the live `Todo` pickup queue (skips `HITL` and blocked tickets). Claims nothing. |
 | `claim_issue` | Take a `Todo` ticket: `Todo` → `Dispatched` in one guarded write. Omit `id` to take the head of the queue. |
@@ -46,6 +49,7 @@ Available MCP tools:
 | `list_projects` | List projects with ticket counts. |
 | `list_cycles` / `save_cycle` | List or manage cycles. |
 | `list_folders` / `save_folder` | List or manage folders. |
+| `list_clusters` / `get_cluster` / `recompute_clusters` | Inspect or recompute automatic ticket clusters (auto-updated on ticket changes). |
 
 ## CLI (`aq` / `node leisure/aq.mjs`)
 
@@ -65,6 +69,8 @@ aq ticket update AQU-123 --status Fixed --expect-status Dispatched --json
 aq ticket update AQU-123 --link https://github.com/org/repo/pull/1 --json
 aq ticket update AQU-123 --unassign --json
 aq ticket comment AQU-123 "Verified locally." --json
+aq attach AQU-123 ./screenshot.png --json
+aq attachment list AQU-123 --json
 ```
 
 ## Taking work

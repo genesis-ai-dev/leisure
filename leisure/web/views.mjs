@@ -77,6 +77,78 @@ function folderIcon(color) {
     "folder-icon " + colorClass(color))
 }
 
+function paperclipIcon(className = "attach-icon") {
+  return icon("M14.5 6.5 8.2 12.8a2.5 2.5 0 1 1-3.5-3.5l7.1-7.1a4 4 0 1 1 5.7 5.7l-7.4 7.4a5.5 5.5 0 1 1-7.8-7.8l6.7-6.7",
+    className)
+}
+
+export function formatFileSize(bytes) {
+  const n = Number(bytes ?? 0)
+  if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, Math.round(n))} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function fileExtBadge(filename) {
+  const idx = String(filename ?? "").lastIndexOf(".")
+  if (idx <= 0 || idx === filename.length - 1) return "FILE"
+  const ext = filename.slice(idx + 1).replace(/[^a-z0-9]/giu, "").toUpperCase()
+  return ext ? ext.slice(0, 5) : "FILE"
+}
+
+export function renderPendingAttachments(containerId, items = []) {
+  const box = document.getElementById(containerId)
+  if (!box) return
+  if (!items.length) {
+    box.hidden = true
+    box.replaceChildren()
+    return
+  }
+  box.hidden = false
+  box.replaceChildren(...items.map(item => {
+    const chip = el("div", "pending-attach-item")
+    if (item.previewUrl) {
+      const thumb = document.createElement("img")
+      thumb.className = "pending-attach-thumb"
+      thumb.src = item.previewUrl
+      thumb.alt = ""
+      chip.append(thumb)
+    } else {
+      chip.append(el("span", "attachment-ext", fileExtBadge(item.file.name)))
+    }
+    const info = el("div", "pending-attach-info")
+    const fname = el("span", "pending-attach-name", item.file.name)
+    fname.title = item.file.name
+    info.append(fname, el("span", "meta", formatFileSize(item.file.size)))
+    const remove = el("button", "icon-close pending-attach-remove", "×")
+    remove.type = "button"
+    remove.dataset.removePendingAttachment = item.id
+    remove.setAttribute("aria-label", `Remove ${item.file.name}`)
+    chip.append(info, remove)
+    return chip
+  }))
+}
+
+function clusterIcon(color) {
+  const ns = "http://www.w3.org/2000/svg"
+  const svg = document.createElementNS(ns, "svg")
+  svg.setAttribute("viewBox", "0 0 20 20")
+  svg.setAttribute("aria-hidden", "true")
+  svg.setAttribute("class", "cluster-icon " + colorClass(color))
+  const lines = document.createElementNS(ns, "path")
+  lines.setAttribute("d", "M7.2 7.4 12.8 6.1M6.9 9.5 11.4 13.4M13.5 8.1 12.8 12.6")
+  svg.append(lines)
+  for (const [cx, cy] of [[6, 8], [14, 5.8], [12.5, 14.2]]) {
+    const dot = document.createElementNS(ns, "circle")
+    dot.setAttribute("cx", String(cx))
+    dot.setAttribute("cy", String(cy))
+    dot.setAttribute("r", "2.1")
+    dot.setAttribute("class", "cluster-node")
+    svg.append(dot)
+  }
+  return svg
+}
+
 function priorityIcon(num) {
   const ns = "http://www.w3.org/2000/svg"
   const svg = document.createElementNS(ns, "svg")
@@ -377,6 +449,43 @@ export function renderFolders(folders, activeFolderId) {
   nav.replaceChildren(...items)
 }
 
+export function renderClusters(clusters, activeClusterId, unclusteredCount = 0) {
+  const nav = document.getElementById("clusters-nav")
+  if (!nav) return
+  if (!clusters.length) {
+    nav.replaceChildren(el("p", "org-empty", "No clusters yet"))
+    return
+  }
+  const items = clusters.map(cluster => {
+    const button = el("button", "lane")
+    button.dataset.cluster = cluster.id
+    button.setAttribute("aria-pressed", String(cluster.id === activeClusterId))
+    const pct = Math.round((cluster.cohesion ?? 0) * 100)
+    const tipParts = [`${cluster.name} · ${pct}% cohesion`]
+    if (cluster.keywords?.length) tipParts.push(`Keywords: ${cluster.keywords.slice(0, 4).join(", ")}`)
+    button.title = tipParts.join(" · ")
+    button.append(
+      clusterIcon(cluster.color),
+      el("span", "lane-name", cluster.name),
+      el("span", "total", cluster.count ?? cluster.size ?? 0),
+    )
+    return button
+  })
+  if (unclusteredCount > 0) {
+    const button = el("button", "lane")
+    button.dataset.cluster = "none"
+    button.setAttribute("aria-pressed", String(activeClusterId === "none"))
+    button.title = "Tickets not matched to a cluster"
+    button.append(
+      clusterIcon("slate"),
+      el("span", "lane-name", "Unclustered"),
+      el("span", "total", unclusteredCount),
+    )
+    items.push(button)
+  }
+  nav.replaceChildren(...items)
+}
+
 export function renderTags(tags, selectedTags) {
   const nav = document.getElementById("tags-nav")
   const datalist = document.getElementById("tag-suggestions")
@@ -410,9 +519,12 @@ function tagSourceLabel(tag) {
   return "Custom"
 }
 
-export function renderContextBar({ cycle, folder, tag, person, editable, cycleCount }) {
+export function renderContextBar({
+  cycle, folder, cluster = null, clusterId = "", tag, person, editable, cycleCount,
+}) {
   const bar = document.getElementById("context-bar")
-  if (!cycle && !folder && !tag && !person) {
+  const showUnclustered = clusterId === "none" && !cluster
+  if (!cycle && !folder && !cluster && !showUnclustered && !tag && !person) {
     bar.hidden = true
     bar.replaceChildren()
     return
@@ -492,6 +604,51 @@ export function renderContextBar({ cycle, folder, tag, person, editable, cycleCo
     parts.push(top)
     if (folder.description) parts.push(el("p", "context-desc", folder.description))
   }
+  if (cluster) {
+    const top = el("div", "context-top")
+    const pct = Math.round((cluster.cohesion ?? 0) * 100)
+    top.append(
+      clusterIcon(cluster.color),
+      el("strong", "", cluster.name),
+      el("span", "source-badge", `${pct}% cohesion`),
+      el("span", "context-dates",
+        `${ticketCountLabel(cluster.count ?? cluster.size)}${cluster.openCount != null ? ` · ${cluster.openCount} open` : ""}`),
+    )
+    if (cluster.topProject) top.append(el("span", "source-badge", cluster.topProject))
+    if (editable) {
+      const actions = el("div", "context-actions")
+      const refreshBtn = el("button", "mini-btn", "Recompute")
+      refreshBtn.type = "button"
+      refreshBtn.dataset.recomputeClusters = "true"
+      actions.append(refreshBtn)
+      top.append(actions)
+    }
+    parts.push(top)
+    if (cluster.keywords?.length || cluster.topTags?.length) {
+      const kwRow = el("div", "cluster-keywords")
+      for (const kw of cluster.keywords ?? []) {
+        kwRow.append(el("span", "cluster-kw", kw))
+      }
+      for (const t of cluster.topTags ?? []) {
+        kwRow.append(el("span", "cluster-kw is-tag", `#${t}`))
+      }
+      parts.push(kwRow)
+    }
+  } else if (showUnclustered) {
+    const top = el("div", "context-top")
+    top.append(clusterIcon("slate"), el("strong", "", "Unclustered tickets"))
+    if (editable) {
+      const actions = el("div", "context-actions")
+      const refreshBtn = el("button", "mini-btn", "Recompute")
+      refreshBtn.type = "button"
+      refreshBtn.dataset.recomputeClusters = "true"
+      actions.append(refreshBtn)
+      top.append(actions)
+    }
+    parts.push(top)
+    parts.push(el("p", "context-desc",
+      "Tickets without a strong similarity match to another ticket yet. Clusters update automatically as tickets change."))
+  }
   if (tag) {
     const top = el("div", "context-top")
     const pill = el("span", "tag-chip " + colorClass(tag.color))
@@ -521,7 +678,8 @@ export function renderContextBar({ cycle, folder, tag, person, editable, cycleCo
 }
 
 export function renderManagePanel({
-  tab, statuses = [], people = [], cycles = [], folders = [], tags = [], filter = "", confirmKey = "",
+  tab, statuses = [], people = [], cycles = [], folders = [], tags = [],
+  clusters = [], clusterMeta = null, filter = "", confirmKey = "",
 }) {
   const tabLabels = [
     ["tab-statuses", "statuses", `Statuses (${statuses.length})`],
@@ -529,6 +687,7 @@ export function renderManagePanel({
     ["tab-cycles", "cycles", `Cycles (${cycles.length})`],
     ["tab-folders", "folders", `Folders (${folders.length})`],
     ["tab-tags", "tags", `Tags (${tags.length})`],
+    ["tab-clusters", "clusters", `Clusters (${clusters.length})`],
   ]
   for (const [id, key, text] of tabLabels) {
     const btn = document.getElementById(id)
@@ -542,10 +701,13 @@ export function renderManagePanel({
   const hint = document.getElementById("manage-hint")
   const list = document.getElementById("manage-list")
 
-  filterInput.hidden = tab !== "tags" && tab !== "people"
+  filterInput.hidden = tab !== "tags" && tab !== "people" && tab !== "clusters"
   if (tab === "people") {
     filterInput.placeholder = "Filter people…"
     filterInput.setAttribute("aria-label", "Filter people")
+  } else if (tab === "clusters") {
+    filterInput.placeholder = "Filter clusters or keywords…"
+    filterInput.setAttribute("aria-label", "Filter clusters")
   } else {
     filterInput.placeholder = "Filter tags…"
     filterInput.setAttribute("aria-label", "Filter tags")
@@ -764,6 +926,81 @@ export function renderManagePanel({
     return
   }
 
+  if (tab === "clusters") {
+    newBtn.textContent = "Recompute now"
+    newBtn.dataset.manageNew = "recompute-clusters"
+    const incArch = Boolean(clusterMeta?.includeArchived)
+    const statsParts = []
+    if (clusterMeta && clusterMeta.ticketCount != null) {
+      statsParts.push(`${clusterMeta.clusteredCount}/${clusterMeta.ticketCount} tickets clustered`)
+      statsParts.push(`${clusterMeta.unclusteredCount} unclustered`)
+    }
+    statsParts.push("Updates automatically on ticket edits, comments, tags, and syncs.")
+    hint.textContent = statsParts.join(" · ")
+    hint.hidden = false
+
+    const summaryBar = el("div", "cluster-summary-bar")
+    const archBtn = el("button", "mini-btn cluster-toggle-btn")
+    archBtn.type = "button"
+    archBtn.dataset.toggleClusterArchived = String(!incArch)
+    archBtn.setAttribute("aria-pressed", String(incArch))
+    archBtn.textContent = incArch ? "Scope: Active + Archived" : "Scope: Active tickets only"
+    summaryBar.append(archBtn)
+    if (clusterMeta?.updatedAt) {
+      const updated = el("span", "manage-item-meta")
+      updated.append("Updated ", date(clusterMeta.updatedAt))
+      summaryBar.append(updated)
+    }
+
+    const needle = filter.trim().toLowerCase()
+    const visible = needle
+      ? clusters.filter(c =>
+        c.name.toLowerCase().includes(needle) ||
+        (c.topProject && c.topProject.toLowerCase().includes(needle)) ||
+        (c.keywords ?? []).some(k => k.toLowerCase().includes(needle)) ||
+        (c.topTags ?? []).some(t => t.toLowerCase().includes(needle)))
+      : clusters
+
+    if (!visible.length) {
+      list.replaceChildren(
+        summaryBar,
+        el("p", "manage-empty",
+          clusters.length ? "No clusters match your filter." : "No clusters detected yet. Add related tickets or recompute."),
+      )
+      return
+    }
+
+    const items = visible.map(cluster => {
+      const row = el("div", "manage-item")
+      const main = el("div", "manage-item-main")
+      const titleRow = el("div", "manage-item-title")
+      const pct = Math.round((cluster.cohesion ?? 0) * 100)
+      titleRow.append(
+        clusterIcon(cluster.color),
+        el("strong", "", cluster.name),
+        el("span", "source-badge", `${pct}% cohesion`),
+        el("span", "manage-item-count",
+          `${ticketCountLabel(cluster.count ?? cluster.size)}${cluster.openCount != null ? ` · ${cluster.openCount} open` : ""}`),
+      )
+      main.append(titleRow)
+      const metaBits = []
+      if (cluster.topProject) metaBits.push(`Project: ${cluster.topProject}`)
+      if (cluster.topTags?.length) metaBits.push(cluster.topTags.map(t => `#${t}`).join(", "))
+      if (cluster.keywords?.length) metaBits.push(`Terms: ${cluster.keywords.slice(0, 5).join(", ")}`)
+      if (metaBits.length) main.append(el("div", "manage-item-meta", metaBits.join(" · ")))
+
+      const actions = el("div", "manage-item-actions")
+      const viewBtn = el("button", "mini-btn", "View")
+      viewBtn.type = "button"
+      viewBtn.dataset.manageFilterCluster = cluster.id
+      actions.append(viewBtn)
+      row.append(main, actions)
+      return row
+    })
+    list.replaceChildren(summaryBar, ...items)
+    return
+  }
+
   newBtn.textContent = "New tag"
   newBtn.dataset.manageNew = "tag"
   hint.textContent = "Custom tags can be renamed, recolored or deleted. Linear labels stay synced from Linear and can be recolored here."
@@ -817,10 +1054,11 @@ export function renderManagePanel({
 }
 
 export function renderFilterBar({
-  cycle, folder, cycleId, folderId, assignee = "", person = null, selectedTags, tagMode,
+  cycle, folder, cluster = null, cycleId, folderId, clusterId = "",
+  assignee = "", person = null, selectedTags, tagMode,
 }) {
   const bar = document.getElementById("filter-bar")
-  const hasFilters = !!(cycleId || folderId || assignee || selectedTags.length)
+  const hasFilters = !!(cycleId || folderId || clusterId || assignee || selectedTags.length)
   bar.hidden = !hasFilters
   if (!hasFilters) {
     bar.replaceChildren()
@@ -841,6 +1079,11 @@ export function renderFilterBar({
   if (folderId) {
     const chip = el("button", "filter-chip", `Folder: ${folder ? folder.name : "None"} ×`)
     chip.dataset.clearFolder = "true"
+    nodes.push(chip)
+  }
+  if (clusterId) {
+    const chip = el("button", "filter-chip", `Cluster: ${cluster ? cluster.name : "Unclustered"} ×`)
+    chip.dataset.clearCluster = "true"
     nodes.push(chip)
   }
   for (const tag of selectedTags) {
@@ -907,6 +1150,11 @@ export function renderList(rows, selected, { statuses = [], people = [] } = {}) 
       chip.append(el("span", "badge-dot"), row.folderName)
       badges.push(chip)
     }
+    if (row.clusterName) {
+      const chip = el("span", "badge-chip cluster-chip " + colorClass(row.clusterColor))
+      chip.append(clusterIcon(row.clusterColor), row.clusterName)
+      badges.push(chip)
+    }
     const rowTags = row.tags ?? []
     for (const tag of rowTags.slice(0, 3)) {
       const chip = el("span", "badge-chip " + colorClass(tag.color))
@@ -915,6 +1163,12 @@ export function renderList(rows, selected, { statuses = [], people = [] } = {}) 
     }
     if (rowTags.length > 3) {
       badges.push(el("span", "badge-chip", `+${rowTags.length - 3}`))
+    }
+    if (row.attachmentCount > 0) {
+      const chip = el("span", "badge-chip attach-chip")
+      chip.title = row.attachmentCount === 1 ? "1 file attachment" : `${row.attachmentCount} file attachments`
+      chip.append(paperclipIcon("attach-chip-icon"), String(row.attachmentCount))
+      badges.push(chip)
     }
     if (badges.length) {
       const strip = el("span", "row-badges")
@@ -960,6 +1214,139 @@ function attachment(item) {
     if (pr) return external(item.title || "Pull request #" + pr[1], base + pr[1])
   }
   return el("div", "entry", item.title || item.url)
+}
+
+function renderAttachmentsSection(ticket, context, snapshotState) {
+  const all = Array.isArray(ticket.attachments) ? ticket.attachments : []
+  const fileItems = all.filter(item => item && item.kind === "file")
+  const linkItems = all.filter(item => item && item.kind !== "file")
+  if (!context.editable && !fileItems.length && !linkItems.length) return null
+
+  const fold = el("details")
+  fold.dataset.section = "attachments"
+  fold.open = context.forceOpenAttachments
+    ? true
+    : snapshotState?.openSections.has("attachments")
+      ? snapshotState.openSections.get("attachments")
+      : fileItems.length > 0
+
+  const summary = el("summary", "", "Attachments")
+  summary.append(el("span", "total", all.length))
+  fold.append(summary)
+
+  if (context.editable) {
+    const dropzone = el("div", "attach-dropzone")
+    dropzone.dataset.attachDropzone = ticket.id
+    const fileInput = document.createElement("input")
+    fileInput.type = "file"
+    fileInput.multiple = true
+    fileInput.hidden = true
+    fileInput.dataset.attachFileInput = ticket.id
+    fileInput.setAttribute("aria-label", "Upload attachment")
+    const browseBtn = el("button", "attach-browse-btn", "choose files")
+    browseBtn.type = "button"
+    browseBtn.dataset.attachTrigger = ticket.id
+    const text = el("span", "attach-drop-text")
+    text.append(paperclipIcon("attach-drop-icon"), "Drop screenshots or files here, paste with ⌘V, or ", browseBtn)
+    dropzone.append(fileInput, text)
+    fold.append(dropzone)
+  }
+
+  const imageFiles = fileItems.filter(item => item.isImage)
+  const otherFiles = fileItems.filter(item => !item.isImage)
+
+  if (imageFiles.length) {
+    const gallery = el("div", "attachment-gallery")
+    for (const item of imageFiles) {
+      const card = el("div", "attachment-card is-image")
+      const previewBtn = el("button", "attachment-preview-btn")
+      previewBtn.type = "button"
+      previewBtn.dataset.previewAttachment = item.id
+      previewBtn.setAttribute("aria-label", `Preview ${item.filename || item.title}`)
+      const img = document.createElement("img")
+      img.className = "attachment-thumb"
+      img.dataset.attachmentId = item.id
+      img.alt = item.filename || item.title || "Attachment"
+      img.loading = "lazy"
+      const cachedUrl = context.hosted ? item.url : context.attachmentUrls?.get(item.id)
+      if (cachedUrl) img.src = cachedUrl
+      previewBtn.append(img)
+
+      const foot = el("div", "attachment-card-foot")
+      const info = el("div", "attachment-card-info")
+      const fname = el("span", "attachment-name", item.filename || item.title)
+      fname.title = item.filename || item.title
+      const meta = el("span", "attachment-meta")
+      meta.append(formatFileSize(item.size))
+      if (item.createdAt) meta.append(" · ", date(item.createdAt, true))
+      info.append(fname, meta)
+
+      const actions = el("div", "attachment-actions")
+      const dlBtn = el("button", "mini-btn", "Download")
+      dlBtn.type = "button"
+      dlBtn.dataset.downloadAttachment = item.id
+      dlBtn.dataset.filename = item.filename || item.title || "attachment"
+      actions.append(dlBtn)
+      if (context.editable) {
+        const confirming = context.confirmDeleteAttachment === item.id
+        const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+          confirming ? "Confirm delete" : "Delete")
+        delBtn.type = "button"
+        delBtn.dataset.deleteAttachment = item.id
+        delBtn.dataset.ticketId = ticket.id
+        actions.append(delBtn)
+      }
+      foot.append(info, actions)
+      card.append(previewBtn, foot)
+      gallery.append(card)
+    }
+    fold.append(gallery)
+  }
+
+  if (otherFiles.length) {
+    const fileList = el("div", "attachment-files")
+    for (const item of otherFiles) {
+      const row = el("div", "attachment-file-row")
+      const badge = el("span", "attachment-ext", fileExtBadge(item.filename || item.title))
+      const info = el("div", "attachment-file-info")
+      const fname = el("span", "attachment-name", item.filename || item.title)
+      fname.title = item.filename || item.title
+      const meta = el("span", "attachment-meta")
+      meta.append(formatFileSize(item.size))
+      if (item.contentType && item.contentType !== "application/octet-stream") {
+        meta.append(" · ", item.contentType)
+      }
+      if (item.createdAt) meta.append(" · ", date(item.createdAt, true))
+      info.append(fname, meta)
+
+      const actions = el("div", "attachment-actions")
+      const dlBtn = el("button", "mini-btn", "Download")
+      dlBtn.type = "button"
+      dlBtn.dataset.downloadAttachment = item.id
+      dlBtn.dataset.filename = item.filename || item.title || "attachment"
+      actions.append(dlBtn)
+      if (context.editable) {
+        const confirming = context.confirmDeleteAttachment === item.id
+        const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
+          confirming ? "Confirm delete" : "Delete")
+        delBtn.type = "button"
+        delBtn.dataset.deleteAttachment = item.id
+        delBtn.dataset.ticketId = ticket.id
+        actions.append(delBtn)
+      }
+      row.append(badge, info, actions)
+      fileList.append(row)
+    }
+    fold.append(fileList)
+  }
+
+  if (linkItems.length) {
+    const linksWrap = el("div", "attachment-links")
+    linksWrap.append(...linkItems.map(attachment))
+    fold.append(linksWrap)
+  }
+
+  return fold
 }
 
 function properties(ticket, {
@@ -1150,6 +1537,19 @@ function properties(ticket, {
 
   if (ticket.project) add("Project", name(ticket.project))
 
+  if (ticket.cluster) {
+    const pill = el("button", "cluster-prop-pill " + colorClass(ticket.cluster.color))
+    pill.type = "button"
+    pill.dataset.cluster = ticket.cluster.id
+    pill.title = ticket.cluster.summary || ticket.cluster.name
+    pill.append(clusterIcon(ticket.cluster.color), el("span", "", ticket.cluster.name))
+    const parts = [pill]
+    if (ticket.cluster.score != null) {
+      parts.push(el("span", "similarity-score", `${Math.round(ticket.cluster.score * 100)}% fit`))
+    }
+    add("Cluster", ...parts)
+  }
+
   // Unified Tags property (Linear labels + custom Leisure tags)
   const tagList = ticket.tags ?? (ticket.labels ?? []).map(label => ({
     name: label, color: "slate", source: "linear",
@@ -1290,6 +1690,10 @@ export function renderDetail(ticket, context = {}) {
   if (ticket.archivedAt) header.append(el("span", "archived", "Archived"))
   if (context.editable) {
     const actions = el("div", "byline-actions")
+    const attachBtn = el("button", "mini-btn attach-byline-btn")
+    attachBtn.type = "button"
+    attachBtn.dataset.attachTrigger = ticket.id
+    attachBtn.append(paperclipIcon("attach-btn-icon"), "Attach")
     const editBtn = el("button", "mini-btn", "Edit")
     editBtn.type = "button"
     editBtn.dataset.editTicket = ticket.id
@@ -1297,7 +1701,7 @@ export function renderDetail(ticket, context = {}) {
     archiveBtn.type = "button"
     archiveBtn.dataset.toggleArchiveTicket = ticket.id
     archiveBtn.dataset.archived = String(!!ticket.archivedAt)
-    actions.append(editBtn, archiveBtn)
+    actions.append(attachBtn, editBtn, archiveBtn)
     if (isLocal) {
       const confirming = context.confirmDeleteTicket === ticket.id
       const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
@@ -1330,8 +1734,16 @@ export function renderDetail(ticket, context = {}) {
   ]) {
     section(key, label, ticket.relations?.[key], item => ticketLink(item.id, item.title), true)
   }
+  section("cluster-similar", "Similar in cluster", ticket.cluster?.similarTickets, item => {
+    const link = ticketLink(item.id, item.title)
+    if (item.similarity != null) {
+      link.append(el("span", "similarity-score", `${Math.round(item.similarity * 100)}%`))
+    }
+    return link
+  }, false)
   section("decisions", "Decisions", ticket.decisions, decision, true)
-  section("attachments", "Attachments", ticket.attachments, attachment)
+  const attachmentsNode = renderAttachmentsSection(ticket, context, snapshotState)
+  if (attachmentsNode) paper.append(attachmentsNode)
   section("documents", "Documents", ticket.documents, item => {
     const entry = el("div", "entry")
     entry.append(el("strong", "", item.title), prose("prose", item.content))

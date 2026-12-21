@@ -1,6 +1,11 @@
 import { site } from "./web/site.mjs"
 import { dashboardAuth as identity } from "./deployment.mjs"
 import {
+  buildAttachmentResponse, createTicketAttachment, extractMultipartUpload,
+  r2AttachmentStore, readTicketAttachment,
+} from "./attachments.mjs"
+import { ensureClustersFresh } from "./clusters.mjs"
+import {
   enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
   resolvePerson, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
@@ -10,23 +15,34 @@ import {
 
 const assets = new Set(["/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css"])
 const reads = new Set(["/list", "/brief"])
-const writes = new Set(["/cycles", "/folders", "/tags", "/statuses", "/people", "/ticket"])
+const writes = new Set(["/cycles", "/folders", "/tags", "/statuses", "/people", "/clusters", "/ticket", "/attachments"])
 const headers = {
   // Keep the zone's automatic analytics script out of the dashboard.
   "Cache-Control": "private, no-store, no-transform",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; " +
-    "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "img-src 'self' data: blob: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "Referrer-Policy": "no-referrer",
   "Cross-Origin-Resource-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "X-Robots-Tag": "noindex, nofollow",
 }
+const SESSION_MAX_AGE = 1800
+const KEEP_SIGNED_IN_MAX_AGE = 30 * 24 * 60 * 60
+const KEEP_PREFIX = "keep."
+
 const reply = (status, data = {}, extra = {}) =>
   Response.json(data, { status, headers: { ...headers, ...extra } })
-const cookie = (token = "") => ({
-  "Set-Cookie": "__Host-leisure=" + token + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" +
-    (token ? 1800 : 0),
+const cookie = (token = "", keepSignedIn = false) => ({
+  "Set-Cookie": "__Host-leisure=" + (token ? (keepSignedIn ? KEEP_PREFIX + token : token) : "") +
+    "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" +
+    (token ? (keepSignedIn ? KEEP_SIGNED_IN_MAX_AGE : SESSION_MAX_AGE) : 0),
 })
+
+function readSession(request) {
+  const raw = /(?:^|;\s*)__Host-leisure=([^;]+)/.exec(request.headers.get("Cookie") ?? "")?.[1] ?? ""
+  if (raw.startsWith(KEEP_PREFIX)) return { token: raw.slice(KEEP_PREFIX.length), keepSignedIn: true }
+  return { token: raw, keepSignedIn: false }
+}
 
 async function input(request) {
   const parts = []
@@ -71,9 +87,10 @@ async function access(env, token) {
     : { status: 503, email: "", username: "" }
 }
 
-async function login(request, env, { username, password }) {
+async function login(request, env, { username, password, keepSignedIn = false }) {
   if (typeof username !== "string" || !username.trim() || username.length > 320 ||
-      typeof password !== "string" || !password || password.length > 1024) return reply(400)
+      typeof password !== "string" || !password || password.length > 1024 ||
+      typeof keepSignedIn !== "boolean") return reply(400)
   const forwarded = new Headers({ "Content-Type": "application/json" })
   const ip = request.headers.get("CF-Connecting-IP")
   if (ip) forwarded.set("CF-Connecting-IP", ip)
@@ -85,7 +102,9 @@ async function login(request, env, { username, password }) {
   if (!result.ok) return reply(result.status >= 500 ? 503 : 401)
   const { access_token: token } = await result.json()
   const { status } = await access(env, token)
-  return status === 200 ? reply(200, {}, cookie(token)) : reply(status)
+  return status === 200
+    ? reply(200, keepSignedIn ? { keepSignedIn: true } : {}, cookie(token, keepSignedIn))
+    : reply(status)
 }
 
 async function logout(env, token) {
@@ -116,6 +135,7 @@ async function brief(db, { id, digest }, links) {
   const record = (await getLocalTicket(db, id)) ?? (row.payload ? JSON.parse(row.payload) : null)
   if (!record) return reply(400)
   await rolloverExpiredCycles(db)
+  await ensureClustersFresh(db)
   const org = await loadOrgState(db)
   return reply(200, {
     ...enrichTicket(record, org),
@@ -124,9 +144,9 @@ async function brief(db, { id, digest }, links) {
 }
 
 async function list(db, {
-  query = "", lane = "All tickets", cycleId = "", folderId = "", assignee = "",
+  query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
   tags = [], tagMode = "all", offset = 0, digest,
-}) {
+}, { keepSignedIn = false, token = "" } = {}) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !digest)) return reply(400)
   const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
@@ -160,11 +180,12 @@ async function list(db, {
     : await localIndexRows(db)
   const combined = mergeIndexRows(hits.results, localHits)
   const rolled = await rolloverExpiredCycles(db)
+  await ensureClustersFresh(db)
   const org = await loadOrgState(db)
   let page, items
   try {
     ({ items, ...page } = filterAndPage(combined, org, {
-      lane, cycleId, folderId, assignee, tags, tagMode, offset,
+      lane, cycleId, folderId, clusterId, assignee, tags, tagMode, offset,
     }))
     delete page.numbers
   } catch (err) {
@@ -197,8 +218,9 @@ async function list(db, {
   }).filter(Boolean)
   return reply(200, {
     ...page, rows, snapshot, account: true, editable: true,
+    ...(keepSignedIn ? { keepSignedIn: true } : {}),
     ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
-  })
+  }, keepSignedIn && token ? cookie(token, true) : {})
 }
 
 export async function dashboard(request, env, links = {}) {
@@ -212,6 +234,59 @@ export async function dashboard(request, env, links = {}) {
         pathname === "/" ? "text/html" : "text/css"
       return new Response(asset.body, { headers: { ...headers, "Content-Type": type + "; charset=utf-8" } })
     }
+    const attachmentMatch =
+      /^\/attachments\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/download)?$/i.exec(pathname)
+    if (attachmentMatch) {
+      if (request.method !== "GET") return reply(405)
+      if (!["same-origin", "none"].includes(request.headers.get("Sec-Fetch-Site") ?? "same-origin") ||
+          request.headers.has("Authorization")) return reply(403)
+      const { token } = readSession(request)
+      const { status } = await access(env, token)
+      if (status !== 200) return reply(status)
+      try {
+        const loaded = await readTicketAttachment(env.DB, attachmentMatch[1], {
+          store: r2AttachmentStore(env.FILES),
+        })
+        return buildAttachmentResponse(loaded, { download: Boolean(attachmentMatch[2]) })
+      } catch (err) {
+        if (err?.status) return reply(err.status, { error: err.message })
+        throw err
+      }
+    }
+    if (pathname === "/attachments/upload") {
+      if (request.method !== "POST") return reply(405)
+      const contentType = request.headers.get("Content-Type") ?? ""
+      if (request.headers.get("Origin") !== site ||
+          !contentType.toLowerCase().startsWith("multipart/form-data") ||
+          request.headers.has("Authorization") ||
+          (request.headers.get("Sec-Fetch-Site") ?? "same-origin") !== "same-origin") return reply(403)
+      const { token } = readSession(request)
+      const { status, email, username } = await access(env, token)
+      if (status !== 200) return reply(status)
+      try {
+        const store = r2AttachmentStore(env.FILES)
+        const upload = await extractMultipartUpload(request)
+        if (!upload.ticketId) return reply(400, { error: "Ticket ID is required" })
+        let uploadedBy = username || email || ""
+        if (username || email) {
+          const org = await loadOrgState(env.DB)
+          const matched = resolvePerson(org, email) ?? resolvePerson(org, username)
+          uploadedBy = matched?.username || username || email
+        }
+        const saved = await createTicketAttachment(env.DB, {
+          ticketRef: upload.ticketId,
+          filename: upload.filename,
+          contentType: upload.contentType,
+          bytes: upload.bytes,
+          uploadedBy,
+          store,
+        })
+        return reply(201, saved)
+      } catch (err) {
+        if (err?.status) return reply(err.status, { error: err.message })
+        throw err
+      }
+    }
     if (!reads.has(pathname) && !writes.has(pathname) &&
         !["/login", "/logout"].includes(pathname)) return reply(404)
     if (request.method !== "POST") return reply(405)
@@ -219,7 +294,7 @@ export async function dashboard(request, env, links = {}) {
         request.headers.get("Content-Type") !== "application/json" ||
         request.headers.has("Authorization") ||
         (request.headers.get("Sec-Fetch-Site") ?? "same-origin") !== "same-origin") return reply(403)
-    const token = /(?:^|;\s*)__Host-leisure=([^;]+)/.exec(request.headers.get("Cookie") ?? "")?.[1]
+    const { token, keepSignedIn } = readSession(request)
     if (pathname === "/logout") return await logout(env, token)
     const data = await input(request)
     if (!data) return reply(400)
@@ -234,13 +309,17 @@ export async function dashboard(request, env, links = {}) {
           const matched = resolvePerson(org, email) ?? resolvePerson(org, username)
           payload = { ...data, author: matched?.username || username || email }
         }
-        return reply(200, await handleOrgAction(env.DB, pathname, payload))
+        return reply(200, await handleOrgAction(env.DB, pathname, payload, {
+          store: r2AttachmentStore(env.FILES),
+        }))
       } catch (err) {
         if (err?.status) return reply(err.status, { error: err.message })
         throw err
       }
     }
-    return pathname === "/list" ? await list(env.DB, data) : await brief(env.DB, data, links)
+    return pathname === "/list"
+      ? await list(env.DB, data, { keepSignedIn, token })
+      : await brief(env.DB, data, links)
   } catch (err) {
     console.error(JSON.stringify({
       event: "leisure-unavailable", path: pathname, error: err?.message,

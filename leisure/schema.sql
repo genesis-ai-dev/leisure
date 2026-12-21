@@ -115,3 +115,58 @@ CREATE TABLE IF NOT EXISTS people (
   color TEXT NOT NULL DEFAULT 'pine',
   created_at TEXT NOT NULL
 );
+
+-- Automatic ticket cluster analysis (TF-IDF + tags/project/relations).
+CREATE TABLE IF NOT EXISTS cluster_meta (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  fingerprint TEXT NOT NULL DEFAULT '',
+  include_archived INTEGER NOT NULL DEFAULT 0,
+  ticket_count INTEGER NOT NULL DEFAULT 0,
+  cluster_count INTEGER NOT NULL DEFAULT 0,
+  clustered_count INTEGER NOT NULL DEFAULT 0,
+  unclustered_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clusters (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT 'teal',
+  keywords TEXT NOT NULL DEFAULT '[]',
+  top_tags TEXT NOT NULL DEFAULT '[]',
+  top_project TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  cohesion REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ticket_clusters (
+  uuid TEXT PRIMARY KEY,
+  cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+  score REAL NOT NULL DEFAULT 0,
+  neighbors TEXT NOT NULL DEFAULT '[]',
+  assigned_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ticket_clusters_cluster ON ticket_clusters(cluster_id);
+
+-- File and screenshot attachments uploaded directly to Leisure tickets.
+-- Keyed by immutable ticket UUID so attachments survive snapshot refreshes.
+CREATE TABLE IF NOT EXISTS ticket_attachments (
+  id TEXT PRIMARY KEY,
+  ticket_uuid TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  size INTEGER NOT NULL CHECK (size >= 0),
+  sha256 TEXT NOT NULL,
+  storage TEXT NOT NULL DEFAULT 'inline' CHECK (storage IN ('r2', 'local', 'inline')),
+  storage_key TEXT NOT NULL DEFAULT '',
+  data BLOB,
+  uploaded_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ticket_attachments_ticket
+  ON ticket_attachments(ticket_uuid, created_at ASC);

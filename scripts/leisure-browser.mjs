@@ -124,7 +124,8 @@ try {
   await expect(page.locator("[data-toggle-section='tickets']")).toHaveAttribute("aria-expanded", "true")
   await expect(page.locator("#sidebar")).toBeVisible()
   for (const [sec, navId] of [
-    ["people", "#people-nav"], ["cycles", "#cycles-nav"], ["folders", "#folders-nav"], ["tags", "#tags-nav"],
+    ["people", "#people-nav"], ["cycles", "#cycles-nav"], ["folders", "#folders-nav"],
+    ["tags", "#tags-nav"], ["clusters", "#clusters-nav"],
   ]) {
     await expect(page.locator(`[data-toggle-section='${sec}']`)).toHaveAttribute("aria-expanded", "false")
     await expect(page.locator(navId)).toBeHidden()
@@ -300,6 +301,58 @@ try {
   await expect(page.locator("#status")).toContainText("Deleted AQU-102.")
   await expect(detail.locator(".byline .number")).toHaveText("AQU-101")
 
+  // Upload a screenshot and a text file directly to AQU-101, preview in lightbox, and delete one
+  const shotPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  )
+  await detail.locator("input[data-attach-file-input]").setInputFiles([
+    { name: "ui-screenshot.png", mimeType: "image/png", buffer: shotPng },
+    { name: "debug-log.txt", mimeType: "text/plain", buffer: Buffer.from("line 1\nline 2\n") },
+  ])
+  await expect(detail.locator("details[data-section='attachments']")).toHaveAttribute("open", "")
+  await expect(detail.locator(".attachment-card img.attachment-thumb")).toHaveCount(1)
+  await expect(detail.locator(".attachment-card img.attachment-thumb")).toHaveAttribute("src", /^blob:/)
+  await expect(detail.locator(".attachment-file-row")).toContainText("debug-log.txt")
+  await expect(page.locator("#list button[data-id='AQU-101'] .attach-chip")).toHaveText("2")
+
+  // Preview image in lightbox modal
+  await detail.locator("[data-preview-attachment]").first().click()
+  const lightbox = page.locator("#attachment-lightbox")
+  await expect(lightbox).toBeVisible()
+  await expect(lightbox.locator("#lightbox-title")).toHaveText("ui-screenshot.png")
+  await expect(lightbox.locator("#lightbox-img")).toHaveAttribute("src", /^blob:/)
+  await lightbox.getByRole("button", { name: "Close" }).click()
+  await expect(lightbox).toBeHidden()
+
+  // Delete the text file attachment with two-step confirmation
+  const logRow = detail.locator(".attachment-file-row", { hasText: "debug-log.txt" })
+  await logRow.getByRole("button", { name: "Delete" }).click()
+  await logRow.getByRole("button", { name: "Confirm delete" }).click()
+  await expect(detail.locator(".attachment-file-row")).toHaveCount(0)
+  await expect(page.locator("#list button[data-id='AQU-101'] .attach-chip")).toHaveText("1")
+
+  // Create a new ticket with an attached screenshot right in the ticket modal
+  await page.getByRole("button", { name: "+ New ticket" }).click()
+  await expect(ticketModal).toBeVisible()
+  await ticketModal.getByLabel("Title").fill("Ticket created with screenshot")
+  await ticketModal.locator("#ticket-attachment-input").setInputFiles({
+    name: "modal-shot.png", mimeType: "image/png", buffer: shotPng,
+  })
+  await expect(ticketModal.locator("#ticket-pending-attachments")).toContainText("modal-shot.png")
+  await ticketModal.getByRole("button", { name: "Create ticket" }).click()
+  await expect(detail.getByRole("heading")).toHaveText("Ticket created with screenshot")
+  await expect(detail.locator(".attachment-card")).toContainText("modal-shot.png")
+  await detail.locator(".byline-actions").getByRole("button", { name: "Delete" }).click()
+  await detail.locator(".byline-actions").getByRole("button", { name: "Confirm delete" }).click()
+  await expect(detail.locator(".byline .number")).toHaveText("AQU-101")
+
+  // Remove the screenshot from AQU-101 so subsequent avatar count assertions stay clean
+  const shotCard = detail.locator(".attachment-card", { hasText: "ui-screenshot.png" })
+  await shotCard.getByRole("button", { name: "Delete" }).click()
+  await shotCard.getByRole("button", { name: "Confirm delete" }).click()
+  await expect(detail.locator(".attachment-card")).toHaveCount(0)
+
   // Inline priority update on a Linear-mirrored ticket
   await chooseProp("Priority", "High")
   await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "2")
@@ -389,6 +442,22 @@ try {
   await expect(page.locator("#filter-bar")).toContainText("Assignee: mthomas")
   await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
 
+  // Automatic Clusters sidebar, filtering, and Analyze panel workflow
+  await page.locator("[data-toggle-section='clusters']").click()
+  await expect(page.locator("#clusters-nav")).toBeVisible()
+  await expect(page.locator("#clusters-nav button[data-cluster]").first()).toBeVisible()
+  await page.locator("#clusters-nav button[data-cluster]").first().click()
+  await expect(page.locator("#filter-bar")).toContainText("Cluster:")
+  await expect(page.locator("#context-bar")).toContainText("cohesion")
+  await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
+  await page.getByRole("button", { name: "Analyze clusters" }).click()
+  await expect(manageModal).toBeVisible()
+  await expect(manageModal.locator("#tab-clusters")).toHaveAttribute("aria-selected", "true")
+  await expect(manageModal).toContainText("tickets clustered")
+  await manageModal.getByRole("button", { name: "Recompute now" }).click()
+  await expect(page.locator("#status")).toContainText("Cluster analysis updated")
+  await manageModal.getByRole("button", { name: "Close" }).click()
+
   // Clean up custom status via Manage modal
   await page.getByRole("button", { name: "Manage statuses" }).click()
   const codeReviewRow = manageModal.locator(".manage-item", { hasText: "Code Review" })
@@ -422,12 +491,23 @@ try {
     const dialog = login.getByRole("dialog")
     await expect(dialog).toBeVisible()
     await login.getByLabel("Username or email").fill("example")
-    await login.getByLabel("Password").fill("synthetic")
+    const pwInput = login.getByLabel("Password", { exact: true })
+    await expect(pwInput).toHaveAttribute("type", "password")
+    await pwInput.fill("synthetic")
+    await dialog.getByRole("button", { name: "Show password" }).click()
+    await expect(pwInput).toHaveAttribute("type", "text")
+    await expect(dialog.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true")
+    await dialog.getByRole("button", { name: "Hide password" }).click()
+    await expect(pwInput).toHaveAttribute("type", "password")
+    await dialog.getByRole("button", { name: "Show password" }).click()
+    await expect(pwInput).toHaveAttribute("type", "text")
     await dialog.getByRole("button", { name: "Sign in" }).click()
     await expect(dialog).toContainText("Could not load Leisure")
-    await expect(login.getByLabel("Password")).toHaveValue("")
+    await expect(pwInput).toHaveValue("")
+    await expect(pwInput).toHaveAttribute("type", "password")
     granted = true
-    await login.getByLabel("Password").fill("synthetic")
+    await pwInput.fill("synthetic")
+    await dialog.getByLabel("Keep me signed in").check()
     await dialog.getByRole("button", { name: "Sign in" }).click()
     await expect(login.locator("#detail")).toContainText("Offline notebook 77")
     await login.getByRole("button", { name: "Sign out" }).click()
@@ -445,7 +525,7 @@ try {
         return route.abort()
       }
       const response = await dashboard(new Request(request.url(), {
-        method: request.method(), headers: await request.allHeaders(), body: request.postData(),
+        method: request.method(), headers: await request.allHeaders(), body: request.postDataBuffer(),
       }), hosted.env)
       return route.fulfill({
         status: response.status, headers: Object.fromEntries(response.headers),
@@ -459,15 +539,31 @@ try {
     await expect(form).toBeVisible()
     await tab.getByLabel("Username or email").fill("qa")
     const submit = async () => {
-      await tab.getByLabel("Password").fill("synthetic")
+      await tab.getByLabel("Password", { exact: true }).fill("synthetic")
       await form.getByRole("button", { name: "Sign in" }).click()
     }
     await submit()
     await expect(form).toContainText("Check your sign-in details")
-    await expect(tab.getByLabel("Password")).toHaveValue("")
+    await expect(tab.getByLabel("Password", { exact: true })).toHaveValue("")
     hosted.gate.status = 200
     await submit()
     await expect(tab.locator("#detail")).toContainText(rows[54].title)
+    // Verify file upload and direct cookie-backed image preview in hosted dashboard mode
+    await tab.locator("#detail input[data-attach-file-input]").setInputFiles({
+      name: "hosted-shot.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    })
+    await expect(tab.locator("#detail .attachment-card img.attachment-thumb")).toHaveAttribute(
+      "src", /^\/attachments\/[0-9a-f-]+$/i,
+    )
+    const hostedShotCard = tab.locator("#detail .attachment-card", { hasText: "hosted-shot.png" })
+    await hostedShotCard.getByRole("button", { name: "Delete" }).click()
+    await hostedShotCard.getByRole("button", { name: "Confirm delete" }).click()
+    await expect(tab.locator("#detail .attachment-card")).toHaveCount(0)
     expect(await tab.evaluate(() => [document.cookie, sessionStorage.length, localStorage.length]))
       .toEqual(["", 0, 0])
     await tab.getByRole("searchbox").fill("AQU-2")
@@ -482,12 +578,29 @@ try {
     expect(await context.cookies(site)).toEqual([])
     await tab.reload()
     await expect(form).toBeVisible()
+    const keepBox = form.getByLabel("Keep me signed in")
+    await expect(keepBox).not.toBeChecked()
     await tab.getByLabel("Username or email").fill("qa")
-    await submit()
+    const hostedPw = tab.getByLabel("Password", { exact: true })
+    await hostedPw.fill("synthetic")
+    await form.getByRole("button", { name: "Show password" }).click()
+    await expect(hostedPw).toHaveAttribute("type", "text")
+    await keepBox.check()
+    await form.getByRole("button", { name: "Sign in" }).click()
+    await expect(tab.locator("#detail")).toContainText(rows[54].title)
+    const keepCookies = await context.cookies(site)
+    expect(keepCookies).toHaveLength(1)
+    expect(keepCookies[0].name).toBe("__Host-leisure")
+    expect(keepCookies[0].value.startsWith("keep.")).toBe(true)
+    expect(keepCookies[0].expires).toBeGreaterThan(Date.now() / 1000 + 25 * 24 * 60 * 60)
+    expect(await tab.evaluate(() => [document.cookie, sessionStorage.length, localStorage.length]))
+      .toEqual(["", 0, 0])
+    await tab.reload()
     await expect(tab.locator("#detail")).toContainText(rows[54].title)
     hosted.gate.status = 403
     await tab.getByRole("button", { name: "Refresh tickets" }).click()
     await expect(form).toBeVisible()
+    await expect(hostedPw).toHaveAttribute("type", "password")
     await expect(tab.locator("body")).not.toContainText(rows[54].title)
   } finally {
     await context.close()

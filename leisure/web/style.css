@@ -172,6 +172,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .cycle-dot.completed { border-color: #258275; background: #258275 }
 .cycle-dot.is-empty { border-style: dashed; border-color: #aeb9b5 }
 .folder-icon { color: var(--swatch, var(--pine)); width: 15px; height: 15px }
+.cluster-icon { color: var(--swatch, var(--pine)); width: 15px; height: 15px }
+.cluster-icon .cluster-node { fill: var(--swatch, var(--pine)); stroke: none }
 .cycle-pct { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto }
 
 /* Sidebar tag cloud */
@@ -280,7 +282,31 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
   max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .badge-chip.cycle-chip { background: #e8f1ee; color: var(--pine) }
+.badge-chip.cluster-chip .cluster-icon { width: 12px; height: 12px }
 .badge-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--swatch, #5b6b69); flex: none }
+.cluster-keywords { display: flex; flex-wrap: wrap; gap: 5px }
+.cluster-kw {
+  font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 999px;
+  background: white; border: 1px solid var(--rule); color: var(--muted);
+}
+.cluster-kw.is-tag { background: #edf1ed; border-color: transparent; color: #435551 }
+.cluster-prop-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+  border-radius: 999px; font-size: 12.5px; font-weight: 550;
+  background: var(--swatch-bg, #edf1ed); color: var(--swatch-fg, #435551);
+  border: 1px solid color-mix(in srgb, var(--swatch, #5b6b69) 22%, transparent);
+}
+.cluster-prop-pill:hover { filter: brightness(.97); color: var(--swatch-fg, #435551) }
+.similarity-score {
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto;
+}
+.cluster-summary-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 2px 10px; border-bottom: 1px solid var(--rule); margin-bottom: 4px;
+}
+.cluster-toggle-btn[aria-pressed=true] {
+  background: var(--mint) !important; color: var(--pine) !important; border-color: #c3dfd2 !important;
+}
 .empty { text-align: center; padding: 24px }
 
 /* Ticket reader */
@@ -541,6 +567,113 @@ details .relation { display: flex; padding: 6px 0 }
 }
 .comment-submit:hover { background: #0d463d; color: white }
 
+/* Attachments */
+.attach-chip { gap: 4px; color: var(--muted) }
+.attach-chip-icon { width: 12px; height: 12px; stroke-width: 1.9 }
+.attach-byline-btn { display: inline-flex; align-items: center; gap: 5px }
+.attach-btn-icon { width: 13px; height: 13px; stroke-width: 1.8 }
+#detail.is-drag-over {
+  background: #f0f7f4;
+  box-shadow: inset 0 0 0 2px var(--pine);
+}
+.attach-dropzone {
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px 14px; margin: 4px 0 12px;
+  border: 1.5px dashed #c8d4cf; border-radius: 10px;
+  background: #fafcfa; color: var(--muted); font-size: 13px;
+  transition: border-color .14s ease, background .14s ease;
+}
+.attach-dropzone:hover, #detail.is-drag-over .attach-dropzone {
+  border-color: var(--pine); background: var(--mint); color: var(--ink);
+}
+.attach-drop-text { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center }
+.attach-drop-icon { width: 15px; height: 15px; color: var(--pine) }
+.attach-browse-btn {
+  color: var(--pine); font-weight: 600; text-decoration: underline; text-underline-offset: 2px;
+  padding: 1px 3px; border-radius: 4px;
+}
+.attachment-gallery {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px; margin-bottom: 12px;
+}
+.attachment-card {
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--rule); border-radius: 10px; background: white;
+}
+.attachment-preview-btn {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 136px; overflow: hidden;
+  background: var(--wash); border-bottom: 1px solid var(--rule); padding: 0;
+}
+.attachment-preview-btn:hover { background: #eaf2ee }
+.attachment-thumb {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.attachment-card-foot {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+}
+.attachment-card-info { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.attachment-name {
+  font-size: 13px; font-weight: 550; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.attachment-meta { font-size: 11.5px; color: var(--muted) }
+.attachment-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.attachment-files { display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px }
+.attachment-file-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border: 1px solid var(--rule); border-radius: 9px; background: white;
+}
+.attachment-ext {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  min-width: 42px; height: 28px; padding: 0 7px; border-radius: 6px;
+  background: var(--wash); border: 1px solid #d7deda;
+  font: 650 10.5px/1 ui-monospace, Menlo, monospace; color: var(--pine); letter-spacing: .4px;
+}
+.attachment-file-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 160px }
+.attachment-links { display: flex; flex-direction: column }
+.ticket-attach-field {
+  margin: 0 0 14px; padding: 10px 12px;
+  border: 1px dashed #cdd7d2; border-radius: 10px; background: #fafcfa;
+  transition: border-color .14s ease, background .14s ease;
+}
+.ticket-attach-field.is-drag-over { border-color: var(--pine); background: var(--mint) }
+.attach-pick-btn { display: inline-flex; align-items: center; cursor: pointer }
+.attach-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted) }
+.pending-attachments { display: flex; flex-direction: column; gap: 6px; margin-top: 8px }
+.pending-attach-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border: 1px solid var(--rule); border-radius: 8px; background: white;
+}
+.pending-attach-thumb {
+  width: 34px; height: 34px; border-radius: 5px; object-fit: cover; flex: none;
+  border: 1px solid var(--rule);
+}
+.pending-attach-info { display: flex; flex-direction: column; min-width: 0; flex: 1 }
+.pending-attach-name {
+  font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pending-attach-remove { width: 24px; height: 24px; font-size: 16px; flex: none }
+.lightbox-dialog { max-width: min(920px, 94vw); padding: 18px 20px }
+.lightbox-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 12px; flex-wrap: wrap;
+}
+.lightbox-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 }
+.lightbox-meta h2 {
+  margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lightbox-actions { display: flex; align-items: center; gap: 8px; flex: none }
+.lightbox-actions button + button { margin-left: 0 }
+.lightbox-stage {
+  display: flex; align-items: center; justify-content: center;
+  max-height: 74vh; overflow: auto;
+  border: 1px solid var(--rule); border-radius: 10px; background: var(--wash); padding: 10px;
+}
+.lightbox-stage img {
+  max-width: 100%; max-height: 70vh; object-fit: contain; display: block; border-radius: 6px;
+}
+
 /* Dialogs */
 dialog { color: inherit; border: 1px solid var(--rule); border-radius: 16px; padding: 24px; max-width: min(440px, 92vw); width: 100% }
 dialog::backdrop { background: #15272455; backdrop-filter: blur(4px) }
@@ -591,6 +724,29 @@ dialog button + button { margin-left: 8px }
 dialog button[type=submit], dialog button:not([type]) { background: var(--pine); color: white }
 dialog button[type=submit]:hover { background: #0d463d; color: white }
 dialog input:disabled { background: var(--wash); color: var(--muted); cursor: not-allowed }
+.password-field { position: relative; margin: 6px 0 14px }
+.hosted .password-field { margin: 6px 0 16px }
+dialog .password-field input { margin: 0; padding-right: 40px }
+dialog .password-toggle {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--muted);
+}
+dialog .password-toggle:enabled:hover { background: var(--wash); color: var(--pine) }
+dialog .password-toggle .eye-off { display: none }
+dialog .password-toggle[aria-pressed=true] .eye-open { display: none }
+dialog .password-toggle[aria-pressed=true] .eye-off { display: block }
+dialog .checkbox-field {
+  display: inline-flex; align-items: center; gap: 8px;
+  margin: -2px 0 10px; font-weight: 450; font-size: 13px; color: var(--ink);
+  cursor: pointer; user-select: none;
+}
+.hosted .checkbox-field { margin: -4px 0 12px }
+dialog .checkbox-field input[type=checkbox] {
+  appearance: auto; accent-color: var(--pine);
+  width: 15px; height: 15px; margin: 0; padding: 0; flex: none; cursor: pointer;
+}
 .org-dialog h2 { font-size: 20px; margin: 0 0 16px }
 .manage-dialog { max-width: min(640px, 94vw); padding: 20px 22px }
 .manage-dialog button { text-align: center }
