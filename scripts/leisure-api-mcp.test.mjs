@@ -5,19 +5,27 @@ import worker from "../leisure/worker.mjs"
 import { createRemoteClient } from "../leisure/remote.mjs"
 import { createMcpHandler } from "../leisure/mcp.mjs"
 import { publishSQL, schema, sha, snapshot } from "../leisure/snapshot.mjs"
+import { addLocalComment, claimLocalTicket, updateLocalTicket } from "../leisure/tickets.mjs"
+import { loadOrgState } from "../leisure/organize.mjs"
 import { sample } from "./leisure-sample.mjs"
 
-function d1Adapter(sqlite) {
+// In-memory SQLite answers at once, so one request would finish before the next begins.
+// With `interleave`, every query first yields to the event loop, as a network round trip
+// to D1 does, so concurrent requests really take turns query by query.
+function d1Adapter(sqlite, interleave = false) {
+  const turn = () => interleave ? new Promise(resolve => setImmediate(resolve)) : null
+  // D1 reports a write as { success, meta: { changes } }, not node:sqlite's { changes }.
+  const d1Result = res => ({ success: true, meta: { changes: Number(res.changes) } })
   const wrap = stmt => ({
     bind: (...args) => ({
-      first: async () => stmt.get(...args) ?? null,
-      all: async () => ({ results: stmt.all(...args) }),
-      run: async () => stmt.run(...args),
+      first: async () => { await turn(); return stmt.get(...args) ?? null },
+      all: async () => { await turn(); return { results: stmt.all(...args) } },
+      run: async () => { await turn(); return d1Result(stmt.run(...args)) },
       _exec: () => ({ results: stmt.all(...args) }),
     }),
-    first: async () => stmt.get() ?? null,
-    all: async () => ({ results: stmt.all() }),
-    run: async () => stmt.run(),
+    first: async () => { await turn(); return stmt.get() ?? null },
+    all: async () => { await turn(); return { results: stmt.all() } },
+    run: async () => { await turn(); return d1Result(stmt.run()) },
     _exec: () => ({ results: stmt.all() }),
   })
   return {
@@ -26,7 +34,7 @@ function d1Adapter(sqlite) {
   }
 }
 
-function makeHarness(seedRows = []) {
+function makeHarness(seedRows = [], { interleave = false } = {}) {
   const sqlite = new DatabaseSync(":memory:")
   sqlite.exec(schema)
   const token = "leisure_" + randomBytes(32).toString("hex")
@@ -36,7 +44,7 @@ function makeHarness(seedRows = []) {
     sqlite.exec([...publishSQL(snap, "empty")].join("\n"))
   }
   const env = {
-    DB: d1Adapter(sqlite),
+    DB: d1Adapter(sqlite, interleave),
     FILES: { get: async () => null },
     IDENTITY: { fetch: async () => new Response(null, { status: 401 }) },
   }
@@ -154,7 +162,7 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       const toolNames = toolsRes.result.tools.map(t => t.name)
       expect(toolNames).toEqual(expect.arrayContaining([
         "get_issue", "list_issues", "save_issue", "save_comment",
-        "list_comments", "get_next_issue", "list_issue_statuses",
+        "list_comments", "get_next_issue", "claim_issue", "list_issue_statuses",
         "list_issue_labels", "list_projects", "list_cycles", "list_folders",
       ]))
 
@@ -214,6 +222,177 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       })
       const next = JSON.parse(nextRes.result.content[0].text)
       expect(next.next).toBe("AQU-5")
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it("claims Todo work in one guarded write so two claimants never win the same ticket", async () => {
+    const seed = [
+      { ...sample(10), assignee: "Ada", priority: { value: 2, name: "High" } },
+      { ...sample(11), labels: ["HITL"], priority: { value: 1, name: "Urgent" } },
+      { ...sample(12), relations: { blockedBy: [{ id: "AQU-10" }] }, priority: { value: 1, name: "Urgent" } },
+      { ...sample(13), priority: { value: 3, name: "Medium" } },
+      { ...sample(14), priority: { value: 4, name: "Low" } },
+    ]
+    const { sqlite, client } = makeHarness(seed, { interleave: true })
+    const handle = createMcpHandler(client)
+    try {
+      // The head of the queue is claimed; its assignee is kept and the comment rides the same write.
+      const first = await client.claimNext({ assignee: "drain-bot", comment: "Claimed by run 1." })
+      expect(first.claimed).toBe(true)
+      expect(first.ticket).toMatchObject({ id: "AQU-10", status: "Dispatched", assignee: "Ada", source: "leisure" })
+      expect(first.ticket.gitBranchName).toBe("aqu-10-offline-notebook-10")
+      expect(first.ticket.stateHistory.at(-1).state).toBe("Dispatched")
+      expect(first.ticket.comments.at(-1)).toMatchObject({ body: "Claimed by run 1.", author: "bot-tester" })
+
+      // A named ticket that is taken, held or blocked is refused and left untouched.
+      await expect(client.claimNext({ id: "AQU-10" })).rejects.toThrow(/409.*Dispatched, not Todo/)
+      await expect(client.claimNext({ id: "AQU-11" })).rejects.toThrow(/409.*held \(HITL\)/)
+      await expect(client.claimNext({ id: "AQU-12" })).rejects.toThrow(/409.*held \(blocked\)/)
+      expect((await client.getIssue("AQU-11")).status).toBe("Todo")
+
+      // Two claimants race for the same mirrored ticket: exactly one wins.
+      const race = await Promise.allSettled([
+        client.claimNext({ id: "AQU-13", assignee: "agent-a" }),
+        client.claimNext({ id: "AQU-13", assignee: "agent-b" }),
+      ])
+      const won = race.filter(r => r.status === "fulfilled")
+      expect(won).toHaveLength(1)
+      expect(race.find(r => r.status === "rejected").reason.message).toMatch(/409/)
+      const winner = won[0].value.ticket.assignee
+      const taken = await client.getIssue("AQU-13")
+      expect(taken).toMatchObject({ status: "Dispatched", assignee: winner })
+      expect(taken.stateHistory.filter(h => h.state === "Dispatched")).toHaveLength(1)
+
+      // Two claimants race for the queue head: each gets a different ticket or nothing.
+      const queueRace = await Promise.all([client.claimNext(), client.claimNext()])
+      expect(queueRace.filter(r => r.claimed).map(r => r.ticket.id)).toEqual(["AQU-14"])
+      expect(queueRace.find(r => !r.claimed).reason).toMatch(/contended|only_held_issues_in_todo/)
+
+      // Nothing eligible is left: only the HITL and blocked tickets remain.
+      const idle = await client.claimNext()
+      expect(idle).toMatchObject({ claimed: false, reason: "only_held_issues_in_todo", eligible: 0 })
+      expect(idle.held.map(h => h.id).sort()).toEqual(["AQU-11", "AQU-12"])
+
+      // The same through the MCP tool.
+      const res = await handle({
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "claim_issue", arguments: { id: "AQU-10" } },
+      })
+      expect(res.result.isError).toBe(true)
+      expect(res.result.content[0].text).toMatch(/not Todo/)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it("guards updates with expectedStatus and stores links and a comment in the same write", async () => {
+    const { sqlite, client } = makeHarness(
+      [{ ...sample(20), status: "Dispatched" }, { ...sample(21), status: "In Progress" }], { interleave: true })
+    const pr = "https://github.com/genesis-ai-dev/aquilla/pull/2440"
+    try {
+      const fixed = await client.updateIssue("AQU-20", {
+        status: "Fixed",
+        expectedStatus: ["Todo", "Dispatched"],
+        links: [{ url: pr, title: "PR #2440" }],
+        comment: "PR opened.",
+      })
+      expect(fixed.status).toBe("Fixed")
+      expect(fixed.attachments).toEqual([expect.objectContaining({ url: pr, title: "PR #2440" })])
+      expect(fixed.comments.at(-1)).toMatchObject({ body: "PR opened.", author: "bot-tester" })
+
+      // A repeated link is ignored, and a wrong expectation changes nothing.
+      await expect(client.updateIssue("AQU-20", {
+        status: "Deployed", expectedStatus: "Awaiting Deployment", links: [pr], comment: "Never stored.",
+      })).rejects.toThrow(/409.*Fixed, not Awaiting Deployment/)
+      const again = await client.updateIssue("AQU-20", { links: [pr, "https://example.com/notes"] })
+      expect(again.status).toBe("Fixed")
+      expect(again.attachments.map(a => a.url)).toEqual([pr, "https://example.com/notes"])
+      expect(again.comments.filter(c => c.body === "Never stored.")).toHaveLength(0)
+
+      await expect(client.updateIssue("AQU-20", { links: ["http://example.com/plain"] }))
+        .rejects.toThrow(/400.*https/)
+      await expect(client.updateIssue("AQU-20", { expectedStatus: 7 })).rejects.toThrow(/400/)
+      // Case does not matter, and a status Leisure no longer offers can still be expected.
+      expect((await client.updateIssue("AQU-20", { expectedStatus: "fixed" })).status).toBe("Fixed")
+      await expect(client.updateIssue("AQU-20", { expectedStatus: "In Progress", status: "Todo" }))
+        .rejects.toThrow(/409.*Fixed, not In Progress/)
+
+      const legacy = await client.updateIssue("AQU-21", { status: "Fixed", expectedStatus: "In Progress" })
+      expect(legacy.status).toBe("Fixed")
+
+      // A link can also be set when the ticket is created.
+      const created = await client.createIssue({ title: "With a link", status: "Triage", links: [{ url: pr }] })
+      expect(created.attachments.map(a => a.url)).toEqual([pr])
+
+      // Room for a full drain-todo patch in one comment; concurrent comments both survive.
+      const big = await client.addComment("AQU-20", "x".repeat(20500), "drain-bot")
+      expect(big.comment.body).toHaveLength(20500)
+      await expect(client.addComment("AQU-20", "x".repeat(32001))).rejects.toThrow(/400.*32000/)
+      await Promise.all([client.addComment("AQU-20", "first"), client.addComment("AQU-20", "second")])
+      const bodies = (await client.listComments("AQU-20")).comments.map(c => c.body)
+      expect(bodies).toEqual(expect.arrayContaining(["first", "second"]))
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it("never puts the mirrored copy back over a change made while a ticket was being promoted", async () => {
+    const { sqlite, env } = makeHarness([{ ...sample(30), labels: ["Bug"] }, sample(31)])
+    try {
+      const db = env.DB
+      // A second writer that finishes its whole change just before this writer's promotion insert.
+      const slowWriter = (rival, at = /INTO local_tickets/) => {
+        let fired = false
+        return {
+          batch: db.batch,
+          prepare: sql => {
+            const stmt = db.prepare(sql)
+            if (fired || !at.test(sql)) return stmt
+            return {
+              bind: (...args) => {
+                const bound = stmt.bind(...args)
+                return { ...bound, run: async () => {
+                  fired = true
+                  await rival()
+                  return bound.run()
+                } }
+              },
+            }
+          },
+        }
+      }
+
+      const claimer = slowWriter(async () => {
+        const first = await claimLocalTicket(db, { id: "AQU-30", assignee: "agent-a" }, await loadOrgState(db))
+        expect(first.claimed).toBe(true)
+      })
+      await expect(claimLocalTicket(claimer, { id: "AQU-30", assignee: "agent-b" }, await loadOrgState(db)))
+        .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Dispatched, not Todo/) })
+      const row = JSON.parse(sqlite.prepare("SELECT payload FROM local_tickets WHERE number=30").get().payload)
+      expect(row).toMatchObject({ status: "Dispatched", assignee: "agent-a" })
+      expect(row.stateHistory.filter(h => h.state === "Dispatched")).toHaveLength(1)
+      expect(sqlite.prepare("SELECT tag FROM ticket_tags WHERE uuid=?").all(row.uuid).map(r => r.tag)).toEqual(["Bug"])
+
+      // An ordinary update that loses the same race is applied on top of the other change, not instead of it.
+      const editor = slowWriter(async () => {
+        await updateLocalTicket(db, { id: "AQU-31", status: "Fixed", comment: "Fix pushed." })
+      })
+      const merged = await updateLocalTicket(editor, { id: "AQU-31", title: "Renamed while promoting" })
+      expect(merged).toMatchObject({ status: "Fixed", title: "Renamed while promoting" })
+      expect(merged.comments.map(c => c.body)).toContain("Fix pushed.")
+
+      // Three writers inside one millisecond: the write in the middle must still be seen
+      // by the writer that read before it, even though the clock did not move.
+      const stamp = () => Date.parse(sqlite.prepare("SELECT updated_at FROM local_tickets WHERE number=31").get().updated_at)
+      const before = stamp()
+      const at = before - 60_000 // a clock that has not moved past the ticket's last write
+      await addLocalComment(db, { id: "AQU-31", body: "one" }, at)
+      const late = slowWriter(() => addLocalComment(db, { id: "AQU-31", body: "two" }, at), /UPDATE local_tickets/)
+      const last = await addLocalComment(late, { id: "AQU-31", body: "three" }, at)
+      expect(last.ticket.comments.map(c => c.body).slice(-3)).toEqual(["one", "two", "three"])
+      expect(stamp() - before).toBe(3) // each of the three writes moved the version on
     } finally {
       sqlite.close()
     }

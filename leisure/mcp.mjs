@@ -11,7 +11,7 @@ import {
 } from "./organize.mjs"
 import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
 import {
-  addLocalComment, branchSlugForTicket, createLocalTicket, deleteLocalTicket,
+  addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
   fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
   STATUSES, updateLocalTicket,
 } from "./tickets.mjs"
@@ -55,7 +55,7 @@ export const TOOLS = [
   },
   {
     name: "save_issue",
-    description: "Create a new Leisure ticket (when id is omitted) or update an existing ticket (when id is provided). Supports setting status/state, priority, assignee (null to clear), project, labels/tags, cycle, folder, relations, and archive state.",
+    description: "Create a new Leisure ticket (when id is omitted) or update an existing ticket (when id is provided). Supports setting status/state, priority, assignee (null to clear), project, labels/tags, cycle, folder, relations, links, and archive state. To take a Todo ticket, use claim_issue instead of setting status to Dispatched.",
     inputSchema: {
       type: "object",
       properties: {
@@ -80,6 +80,20 @@ export const TOOLS = [
         blockedBy: { type: "array", items: { type: "string" }, description: "Blocking ticket IDs (AQU-###)" },
         blocks: { type: "array", items: { type: "string" }, description: "Blocked ticket IDs (AQU-###)" },
         relatedTo: { type: "array", items: { type: "string" }, description: "Related ticket IDs (AQU-###)" },
+        links: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { url: { type: "string" }, title: { type: "string" } },
+            required: ["url"],
+          },
+          description: "Links to attach, such as the pull request ([{url, title}], https only). Append-only: existing links are kept and a repeated URL is ignored",
+        },
+        expectedStatus: {
+          oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+          description: "Update only if the ticket is currently in this status (or one of these). Otherwise nothing changes and the call fails with a conflict (update only)",
+        },
+        comment: { type: "string", description: "Markdown comment stored in the same write as the update (update only)" },
       },
     },
   },
@@ -121,8 +135,20 @@ export const TOOLS = [
   },
   {
     name: "get_next_issue",
-    description: "Preview the live Todo pickup queue (excluding HITL and blocked tickets), sorted by priority and ticket number.",
+    description: "Preview the live Todo pickup queue (excluding HITL and blocked tickets), sorted by priority and ticket number. A preview claims nothing: use claim_issue to take a ticket.",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "claim_issue",
+    description: "Take a Todo ticket: moves it Todo -> Dispatched in one guarded write, so two agents can never both claim the same ticket. Without id it claims the head of the pickup queue. Returns {claimed: true, ticket}, or {claimed: false, reason} when nothing is eligible. With id it fails if that ticket is no longer Todo, is HITL, or is blocked. The existing assignee is kept.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Ticket ID (AQU-###) to claim; omit to claim the next eligible ticket" },
+        assignee: { type: "string", description: "Your name. Used only when the ticket has no assignee" },
+        comment: { type: "string", description: "Optional Markdown comment stored with the claim" },
+      },
+    },
   },
   {
     name: "list_issue_statuses",
@@ -274,6 +300,11 @@ export function createLocalBackend(dir = home) {
       return { ...res, ticket: decorate(res.ticket, await loadOrgState(db)) }
     }),
     nextQueue: () => withDb(false, async db => livePickup(db, await loadOrgState(db))),
+    claimNext: (input = {}) => withDb(true, async db => {
+      const result = await claimLocalTicket(db, input, await loadOrgState(db))
+      if (!result.claimed) return result
+      return { claimed: true, ticket: decorate(result.ticket, await loadOrgState(db)) }
+    }),
     listStatuses: async () => ({ statuses: STATUSES }),
     listProjects: () => withDb(false, async db => ({ projects: await listProjects(db) })),
     listTags: () => withDb(false, async db => {
@@ -323,6 +354,8 @@ export function createMcpHandler(backend) {
         return await backend.deleteIssue(args.id)
       case "get_next_issue":
         return await backend.nextQueue()
+      case "claim_issue":
+        return await backend.claimNext({ id: args.id, assignee: args.assignee, comment: args.comment })
       case "list_issue_statuses":
         return await backend.listStatuses()
       case "list_issue_labels":

@@ -5,7 +5,7 @@ import { board, home, meta, openLedger, pickup, search, ticket } from "./local.m
 // Live ticket mutations route directly to Leisure (CLI / MCP / Worker API).
 export function route(operation) {
   const tools = {
-    create: "save_issue", claim: "save_issue",
+    create: "save_issue", claim: "claim_issue",
     transition: "save_issue", comment: "save_comment",
   }
   if (!Object.hasOwn(tools, operation)) throw new Error("Unknown operation")

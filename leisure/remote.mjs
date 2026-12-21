@@ -111,6 +111,7 @@ export function createRemoteClient({
       body: { body, ...(author ? { author } : {}) },
     }),
     nextQueue: () => call("/v1/queue/next"),
+    claimNext: (input = {}) => call("/v1/queue/claim", { method: "POST", body: input }),
     listStatuses: () => call("/v1/statuses"),
     listProjects: () => call("/v1/projects"),
     listTags: () => call("/v1/tags"),

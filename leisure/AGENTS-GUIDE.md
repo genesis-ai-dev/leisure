@@ -35,11 +35,12 @@ Available MCP tools:
 | --- | --- |
 | `get_issue` | Fetch a ticket by `AQU-###` or UUID (includes comments, tags, relations, `gitBranchName`). |
 | `list_issues` | Filter/search tickets by `query`, `status`/`state`, `project`, `assignee`, `labels`/`tags`, `cycle`, `folder`. |
-| `save_issue` | Create a new ticket (omit `id`) or update an existing ticket (`id` provided). |
+| `save_issue` | Create a new ticket (omit `id`) or update an existing ticket (`id` provided). On update, `links` attaches links such as the pull request, `expectedStatus` makes the update conditional, and `comment` stores a comment in the same write. |
 | `save_comment` | Post a Markdown comment on a ticket (`issueId`, `body`, optional `author`). |
 | `list_comments` | List comments on a ticket. |
 | `delete_issue` | Delete a native Leisure ticket (historical archive rows must be archived or canceled instead). |
-| `get_next_issue` | Preview the live `Todo` pickup queue (skips `HITL` and blocked tickets). |
+| `get_next_issue` | Preview the live `Todo` pickup queue (skips `HITL` and blocked tickets). Claims nothing. |
+| `claim_issue` | Take a `Todo` ticket: `Todo` → `Dispatched` in one guarded write. Omit `id` to take the head of the queue. |
 | `list_issue_statuses` | List valid workflow statuses. |
 | `list_issue_labels` | List unified labels/tags with counts. |
 | `list_projects` | List projects with ticket counts. |
@@ -54,14 +55,43 @@ live ticket commands talk directly to the shared Leisure Worker API. Pass
 
 ```sh
 aq next --json
+aq claim --json
+aq claim AQU-123 --assignee "Ada" --json
 aq brief AQU-123 --json
 aq list "Todo" --json
 aq search "keyword" --json
 aq create "Fix bug" --status Triage --project "Prototype Debugging" --tag Bug --tag Editor --description "..." --json
-aq ticket update AQU-123 --status Dispatched --assignee "Ada" --json
+aq ticket update AQU-123 --status Fixed --expect-status Dispatched --json
+aq ticket update AQU-123 --link https://github.com/org/repo/pull/1 --json
 aq ticket update AQU-123 --unassign --json
 aq ticket comment AQU-123 "Verified locally." --json
 ```
+
+## Taking work
+
+Take a `Todo` ticket with `claim_issue` (`aq claim`, `POST /v1/queue/claim`), not by
+setting its status to `Dispatched`. A claim succeeds only while the ticket is still
+`Todo`, is not `HITL` and is not blocked, so when two agents go for the same ticket
+exactly one gets it and the other is told it is taken. The existing assignee is kept;
+`assignee` is used only when the ticket has none.
+
+- With `id`: the result is `{ "claimed": true, "ticket": … }`, or the call fails with a
+  conflict that names the ticket's current status.
+- Without `id`: the head of the queue is claimed. When nothing is eligible the result is
+  `{ "claimed": false, "reason": … }`, with `reason` one of `todo_queue_empty`,
+  `only_held_issues_in_todo` or `contended`.
+
+For any later move that depends on where the ticket is now, pass `expectedStatus`: the
+update is applied only if the ticket is still in that status, and otherwise fails with a
+conflict and changes nothing.
+
+## Links
+
+`links` on `save_issue` (`--link`, `links` on `POST`/`PATCH /v1/issues`) attaches https
+links to a ticket; they show under Attachments in the dashboard. Links are append-only
+and a repeated URL is ignored. Aquilla's pull requests are attached by its lifecycle
+automation, which also moves the ticket as its pull request is opened, walked, merged
+and released.
 
 ## Routing
 
@@ -70,7 +100,7 @@ aq ticket comment AQU-123 "Verified locally." --json
 | Action | Provider | Tool |
 | --- | --- | --- |
 | `create` | `leisure` | `save_issue` |
-| `claim` | `leisure` | `save_issue` |
+| `claim` | `leisure` | `claim_issue` |
 | `comment` | `leisure` | `save_comment` |
 | `transition` | `leisure` | `save_issue` |
 

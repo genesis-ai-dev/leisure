@@ -185,7 +185,7 @@ describe("Browser and agent reads", () => {
       expect(context("brief", "9", 1, dir).provider).toBe("linear")
       for (const action of ["create", "claim", "transition", "comment"]) {
         expect(route(action)).toEqual({ provider: "leisure",
-          tool: action === "comment" ? "save_comment" : "save_issue" })
+          tool: { comment: "save_comment", claim: "claim_issue" }[action] ?? "save_issue" })
       }
       expect(() => route("__proto__")).toThrow()
       for (const headers of [{ authorization: "" }, { origin: "https://elsewhere.test" },
