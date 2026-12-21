@@ -411,4 +411,105 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       sqlite.close()
     }
   })
+
+  it("serves Remote Streamable HTTP MCP over POST /mcp with Bearer auth", async () => {
+    const { sqlite, token, request } = makeHarness([
+      { ...sample(40), status: "Todo", priority: { value: 2, name: "High" } },
+    ])
+    const postMcp = (body, authHeader = `Bearer ${token}`) => request("https://leisure.test/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    })
+
+    try {
+      // CORS preflight & method handling
+      const opt = await request("https://leisure.test/mcp", { method: "OPTIONS" })
+      expect(opt.status).toBe(204)
+      expect(opt.headers.get("access-control-allow-origin")).toBe("*")
+      const getRes = await request("https://leisure.test/mcp", { method: "GET" })
+      expect(getRes.status).toBe(405)
+      const delRes = await request("https://leisure.test/mcp", { method: "DELETE" })
+      expect(delRes.status).toBe(204)
+
+      // Unauthenticated POST is rejected with 401
+      const unauth = await postMcp({ jsonrpc: "2.0", id: 1, method: "ping" }, "")
+      expect(unauth.status).toBe(401)
+      expect(unauth.headers.get("www-authenticate")).toBe("Bearer")
+
+      // Initialize negotiates Streamable HTTP protocol version
+      const init = await postMcp({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+      })
+      expect(init.status).toBe(200)
+      const initBody = await init.json()
+      expect(initBody.result.protocolVersion).toBe("2025-06-18")
+      expect(initBody.result.serverInfo.name).toBe("leisure")
+
+      // Notifications return 202 empty body
+      const notif = await postMcp({ jsonrpc: "2.0", method: "notifications/initialized" })
+      expect(notif.status).toBe(202)
+      expect(await notif.text()).toBe("")
+
+      // tools/list returns full toolset
+      const listRes = await (await postMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()
+      expect(listRes.result.tools.map(t => t.name)).toContain("save_issue")
+      expect(listRes.result.tools.map(t => t.name)).toContain("claim_issue")
+
+      // tools/call creates ticket, comments (defaulting author to authenticated reader), and claims Todo
+      const createdRes = await (await postMcp({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "save_issue", arguments: { title: "Remote MCP ticket", status: "Triage" } },
+      })).json()
+      const created = JSON.parse(createdRes.result.content[0].text)
+      expect(created.id).toBe("AQU-41")
+      expect(created.status).toBe("Triage")
+
+      const commentRes = await (await postMcp({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "save_comment", arguments: { issueId: "AQU-41", body: "Added via remote MCP" } },
+      })).json()
+      const commented = JSON.parse(commentRes.result.content[0].text)
+      expect(commented.comment.author).toBe("bot-tester")
+
+      const claimRes = await (await postMcp({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "claim_issue", arguments: { assignee: "Ada" } },
+      })).json()
+      const claimed = JSON.parse(claimRes.result.content[0].text)
+      expect(claimed.claimed).toBe(true)
+      expect(claimed.ticket.id).toBe("AQU-40")
+
+      // Batch request mixes notification and RPC calls
+      const batch = await postMcp([
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        { jsonrpc: "2.0", id: 6, method: "ping" },
+        { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "get_issue", arguments: { id: "AQU-41" } } },
+      ])
+      expect(batch.status).toBe(200)
+      const batchBody = await batch.json()
+      expect(batchBody).toHaveLength(2)
+      expect(batchBody[0]).toEqual({ jsonrpc: "2.0", id: 6, result: {} })
+      expect(JSON.parse(batchBody[1].result.content[0].text).title).toBe("Remote MCP ticket")
+
+      // Invalid JSON returns 400 parse error
+      const badJson = await postMcp("{not-json")
+      expect(badJson.status).toBe(400)
+      expect((await badJson.json()).error.code).toBe(-32700)
+    } finally {
+      sqlite.close()
+    }
+  })
 })

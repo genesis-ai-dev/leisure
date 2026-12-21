@@ -7,6 +7,7 @@ import {
 import {
   ensureClustersFresh, findCluster, getClusterDetail, handleClusterAction,
 } from "./clusters.mjs"
+import { createMcpHandler } from "./mcp-core.mjs"
 import {
   enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
   listStatuses, loadOrgState, resolvePerson, rolloverExpiredCycles,
@@ -18,12 +19,21 @@ import {
 } from "./tickets.mjs"
 
 const MAX_BODY = 131072
+const MAX_JSON_UPLOAD_BODY = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 65536
 const headers = {
   "Cache-Control": "private, no-store",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": "default-src 'none'",
 }
-const reply = (body, status = 200) => Response.json(body, { status, headers })
+const mcpCorsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id",
+}
+const reply = (body, status = 200, extra = {}) => Response.json(body, {
+  status,
+  headers: { ...headers, ...extra },
+})
 
 async function authenticate(request, env) {
   const authorization = request.headers.get("Authorization") ?? ""
@@ -52,7 +62,7 @@ async function authenticate(request, env) {
   return row ? { kind, subject, owner: row.owner || "Leisure user" } : null
 }
 
-async function readJsonBody(request, maxBytes = MAX_BODY) {
+async function readJsonPayload(request, { maxBytes = MAX_BODY, allowArray = false } = {}) {
   const parts = []
   let size = 0
   for await (const part of request.body ?? []) {
@@ -62,7 +72,7 @@ async function readJsonBody(request, maxBytes = MAX_BODY) {
   }
   try {
     const data = await new Response(new Blob(parts)).json()
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
+    if (!data || typeof data !== "object" || (!allowArray && Array.isArray(data))) {
       return { error: "Expected JSON object body", status: 400 }
     }
     return { data }
@@ -70,6 +80,9 @@ async function readJsonBody(request, maxBytes = MAX_BODY) {
     return { error: "Invalid JSON body", status: 400 }
   }
 }
+
+const readJsonBody = (request, maxBytes = MAX_BODY) =>
+  readJsonPayload(request, { maxBytes, allowArray: false })
 
 function decorate(record, org) {
   return {
@@ -89,30 +102,35 @@ function resolveRefs(data, org) {
   return out
 }
 
-async function handleListIssues(db, searchParams) {
+async function listIssuesData(db, params = {}) {
   await rolloverExpiredCycles(db)
   await ensureClustersFresh(db)
   const org = await loadOrgState(db)
-  const query = searchParams.get("query") ?? ""
-  const status = searchParams.get("status") ?? searchParams.get("state") ?? ""
-  const project = (searchParams.get("project") ?? "").trim()
-  const assignee = (searchParams.get("assignee") ?? "").trim()
-  const cycleParam = (searchParams.get("cycle") ?? "").trim()
-  const folderParam = (searchParams.get("folder") ?? "").trim()
-  const clusterParam = (searchParams.get("cluster") ?? "").trim()
-  const tagParams = [
-    ...searchParams.getAll("tag"),
-    ...(searchParams.get("tags") ? searchParams.get("tags").split(",") : []),
-  ].map(s => s.trim()).filter(Boolean)
-  const tagMode = searchParams.get("tagMode") === "any" ? "any" : "all"
-  const includeArchived = ["1", "true"].includes((searchParams.get("includeArchived") ?? "").toLowerCase())
-  const limitRaw = Number(searchParams.get("limit") ?? 50)
-  const offsetRaw = Number(searchParams.get("offset") ?? 0)
+  const query = String(params.query ?? "")
+  const status = String(params.status ?? params.state ?? "")
+  const project = String(params.project ?? "").trim()
+  const assignee = String(params.assignee ?? "").trim()
+  const cycleParam = String(params.cycle ?? "").trim()
+  const folderParam = String(params.folder ?? "").trim()
+  const clusterParam = String(params.cluster ?? "").trim()
+  const rawTags = params.tags ?? params.labels ?? []
+  const tagParams = (Array.isArray(rawTags) ? rawTags : String(rawTags).split(","))
+    .map(s => String(s ?? "").trim()).filter(Boolean)
+  const tagMode = params.tagMode === "any" ? "any" : "all"
+  const includeArchived = typeof params.includeArchived === "boolean"
+    ? params.includeArchived
+    : ["1", "true"].includes(String(params.includeArchived ?? "").toLowerCase())
+  const limitRaw = params.limit === undefined || params.limit === null ? 50 : Number(params.limit)
+  const offsetRaw = params.offset === undefined || params.offset === null ? 0 : Number(params.offset)
   if (!Number.isSafeInteger(limitRaw) || limitRaw < 1 || limitRaw > 200) {
-    return reply({ error: "limit must be an integer between 1 and 200" }, 400)
+    const err = new Error("limit must be an integer between 1 and 200")
+    err.status = 400
+    throw err
   }
   if (!Number.isSafeInteger(offsetRaw) || offsetRaw < 0) {
-    return reply({ error: "offset must be a non-negative integer" }, 400)
+    const err = new Error("offset must be a non-negative integer")
+    err.status = 400
+    throw err
   }
 
   const cycleId = cycleParam
@@ -162,20 +180,234 @@ async function handleListIssues(db, searchParams) {
     records = await fetchTicketsByIndex(db, allMatched.slice(offsetRaw, offsetRaw + limitRaw))
   }
 
-  return reply({
+  return {
     total,
     offset: offsetRaw,
     limit: limitRaw,
     issues: records.map(r => decorate(r, org)),
+  }
+}
+
+async function handleListIssues(db, searchParams) {
+  const tags = [
+    ...searchParams.getAll("tag"),
+    ...(searchParams.get("tags") ? searchParams.get("tags").split(",") : []),
+  ].map(s => s.trim()).filter(Boolean)
+  const data = await listIssuesData(db, {
+    query: searchParams.get("query") ?? "",
+    status: searchParams.get("status") ?? searchParams.get("state") ?? "",
+    project: searchParams.get("project") ?? "",
+    assignee: searchParams.get("assignee") ?? "",
+    cycle: searchParams.get("cycle") ?? "",
+    folder: searchParams.get("folder") ?? "",
+    cluster: searchParams.get("cluster") ?? "",
+    tags,
+    tagMode: searchParams.get("tagMode") ?? "all",
+    includeArchived: searchParams.get("includeArchived") ?? "",
+    limit: searchParams.has("limit") ? Number(searchParams.get("limit")) : 50,
+    offset: searchParams.has("offset") ? Number(searchParams.get("offset")) : 0,
   })
+  return reply(data)
+}
+
+function createWorkerMcpBackend(env, actor) {
+  const db = env.DB
+  const store = r2AttachmentStore(env.FILES)
+  return {
+    getIssue: async ref => {
+      const record = await getAnyTicket(db, ref)
+      if (!record) throw new Error("Ticket not found")
+      await ensureClustersFresh(db)
+      return decorate(record, await loadOrgState(db))
+    },
+    listIssues: (params = {}) => listIssuesData(db, params),
+    createIssue: async input => {
+      const org = await loadOrgState(db)
+      const created = await createLocalTicket(db, resolveRefs(input, org))
+      return decorate(created, await loadOrgState(db))
+    },
+    updateIssue: async (ref, input) => {
+      const org = await loadOrgState(db)
+      const updated = await updateLocalTicket(db, {
+        ...resolveRefs(input, org),
+        id: ref,
+        commentAuthor: input.commentAuthor || input.author || actor.owner,
+      })
+      return decorate(updated, await loadOrgState(db))
+    },
+    deleteIssue: ref => deleteLocalTicket(db, ref, { store }),
+    listComments: async ref => {
+      const record = await getAnyTicket(db, ref)
+      if (!record) throw new Error("Ticket not found")
+      return { id: record.id, comments: record.comments ?? [] }
+    },
+    addComment: async (ref, body, author) => {
+      const res = await addLocalComment(db, {
+        id: ref,
+        body,
+        author: author || actor.owner,
+      })
+      return {
+        id: res.id,
+        uuid: res.uuid,
+        comment: res.comment,
+        ticket: decorate(res.ticket, await loadOrgState(db)),
+      }
+    },
+    listAttachments: ref => listTicketAttachments(db, ref),
+    uploadAttachment: (ref, { filename, contentType, bytes }) => createTicketAttachment(db, {
+      ticketRef: ref,
+      filename,
+      contentType,
+      bytes,
+      uploadedBy: actor.owner,
+      store,
+    }),
+    deleteAttachment: (attachmentId, ref) => deleteTicketAttachment(db, attachmentId, {
+      ticketRef: ref,
+      store,
+    }),
+    nextQueue: async () => {
+      await rolloverExpiredCycles(db)
+      return await livePickup(db, await loadOrgState(db))
+    },
+    claimNext: async (input = {}) => {
+      await rolloverExpiredCycles(db)
+      const result = await claimLocalTicket(db, {
+        id: input.id,
+        assignee: input.assignee,
+        comment: input.comment,
+        author: input.author || actor.owner,
+      }, await loadOrgState(db))
+      if (!result.claimed) return result
+      return { claimed: true, ticket: decorate(result.ticket, await loadOrgState(db)) }
+    },
+    listStatuses: async () => {
+      const items = await listStatuses(db)
+      return { statuses: items.map(s => s.name), items }
+    },
+    statusAction: data => handleOrgAction(db, "/statuses", data),
+    listPeople: async () => {
+      await rolloverExpiredCycles(db)
+      const org = await loadOrgState(db)
+      return { people: filterAndPage(await listUnifiedIndex(db), org, {}).people }
+    },
+    personAction: data => handleOrgAction(db, "/people", data),
+    listProjects: async () => ({ projects: await listProjects(db) }),
+    listTags: async () => {
+      await rolloverExpiredCycles(db)
+      const org = await loadOrgState(db)
+      return { tags: filterAndPage(await listUnifiedIndex(db), org, {}).tags }
+    },
+    listCycles: async () => {
+      await rolloverExpiredCycles(db)
+      const org = await loadOrgState(db)
+      return { cycles: filterAndPage(await listUnifiedIndex(db), org, {}).cycles }
+    },
+    cycleAction: async data => {
+      await rolloverExpiredCycles(db)
+      return await handleOrgAction(db, "/cycles", data)
+    },
+    listFolders: async () => {
+      await rolloverExpiredCycles(db)
+      const org = await loadOrgState(db)
+      return { folders: filterAndPage(await listUnifiedIndex(db), org, {}).folders }
+    },
+    folderAction: data => handleOrgAction(db, "/folders", data),
+    listClusters: async () => {
+      await rolloverExpiredCycles(db)
+      await ensureClustersFresh(db)
+      const org = await loadOrgState(db)
+      const summary = filterAndPage(await listUnifiedIndex(db), org, {})
+      return {
+        meta: org.clusterMeta,
+        clusters: summary.clusters,
+        unclustered: summary.unassigned.cluster,
+      }
+    },
+    getCluster: async ref => {
+      await ensureClustersFresh(db)
+      return await getClusterDetail(db, ref)
+    },
+    clusterAction: data => handleClusterAction(db, data),
+  }
+}
+
+// Streamable HTTP MCP endpoint (/mcp). Accepts the same Bearer tokens as the
+// REST API (device reader tokens or verified Aquilla account JWTs).
+async function handleMcpHttp(request, env) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: { ...headers, ...mcpCorsHeaders } })
+  }
+  if (request.method === "DELETE") {
+    return new Response(null, { status: 204, headers: { ...headers, ...mcpCorsHeaders } })
+  }
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", {
+      status: 405,
+      headers: { ...headers, ...mcpCorsHeaders, Allow: "POST, DELETE, OPTIONS" },
+    })
+  }
+
+  const actor = await authenticate(request, env)
+  if (!actor) {
+    return reply(
+      { jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } },
+      401,
+      { ...mcpCorsHeaders, "WWW-Authenticate": "Bearer" },
+    )
+  }
+
+  const parsed = await readJsonPayload(request, { maxBytes: MAX_JSON_UPLOAD_BODY, allowArray: true })
+  if (parsed.error) {
+    const code = parsed.status === 413 ? -32600 : -32700
+    return reply(
+      { jsonrpc: "2.0", id: null, error: { code, message: parsed.error } },
+      parsed.status,
+      mcpCorsHeaders,
+    )
+  }
+
+  const handle = createMcpHandler(createWorkerMcpBackend(env, actor))
+  const payload = parsed.data
+
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      return reply(
+        { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Empty JSON-RPC batch" } },
+        400,
+        mcpCorsHeaders,
+      )
+    }
+    const responses = []
+    for (const msg of payload) {
+      const res = await handle(msg)
+      if (res !== null) responses.push(res)
+    }
+    if (responses.length === 0) {
+      return new Response(null, { status: 202, headers: { ...headers, ...mcpCorsHeaders } })
+    }
+    return reply(responses, 200, mcpCorsHeaders)
+  }
+
+  const res = await handle(payload)
+  if (res === null) {
+    return new Response(null, { status: 202, headers: { ...headers, ...mcpCorsHeaders } })
+  }
+  return reply(res, 200, mcpCorsHeaders)
 }
 
 export default {
   async fetch(request, env) {
     try {
+      const { pathname, searchParams } = new URL(request.url)
+
+      if (pathname === "/mcp") {
+        return await handleMcpHttp(request, env)
+      }
+
       const actor = await authenticate(request, env)
       if (!actor) return reply({ error: "Denied" }, 401)
-      const { pathname, searchParams } = new URL(request.url)
       const db = env.DB
 
       // Live Leisure ticket & organization API (/v1/issues, /v1/queue/next, /v1/queue/claim, /v1/cycles, /v1/folders, /v1/tags, /v1/projects, /v1/statuses)
@@ -220,8 +452,7 @@ export default {
             fileType = upload.contentType
             bytes = upload.bytes
           } else {
-            const maxJson = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 65536
-            const parsed = await readJsonBody(request, maxJson)
+            const parsed = await readJsonBody(request, MAX_JSON_UPLOAD_BODY)
             if (parsed.error) return reply({ error: parsed.error }, parsed.status)
             filename = parsed.data.filename
             fileType = parsed.data.contentType || ""

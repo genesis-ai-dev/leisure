@@ -14,6 +14,7 @@ import {
 } from "./tickets.mjs"
 
 const assets = new Set(["/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css"])
+const ticketRoute = /^\/AQU-[1-9]\d{0,9}$/i
 const reads = new Set(["/list", "/brief"])
 const writes = new Set(["/cycles", "/folders", "/tags", "/statuses", "/people", "/clusters", "/ticket", "/attachments"])
 const headers = {
@@ -227,11 +228,12 @@ export async function dashboard(request, env, links = {}) {
   const { origin, pathname, search } = new URL(request.url)
   if (origin !== site || search) return reply(404)
   try {
-    if (assets.has(pathname) && ["GET", "HEAD"].includes(request.method)) {
-      const asset = await env.ASSETS.fetch(new Request(site + pathname, { method: request.method }))
+    if ((assets.has(pathname) || ticketRoute.test(pathname)) && ["GET", "HEAD"].includes(request.method)) {
+      const assetPath = assets.has(pathname) ? pathname : "/"
+      const asset = await env.ASSETS.fetch(new Request(site + assetPath, { method: request.method }))
       if (asset.status !== 200) return reply(404)
-      const type = pathname.endsWith(".mjs") ? "text/javascript" :
-        pathname === "/" ? "text/html" : "text/css"
+      const type = assetPath.endsWith(".mjs") ? "text/javascript" :
+        assetPath === "/" ? "text/html" : "text/css"
       return new Response(asset.body, { headers: { ...headers, "Content-Type": type + "; charset=utf-8" } })
     }
     const attachmentMatch =
