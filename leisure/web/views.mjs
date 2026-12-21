@@ -8,6 +8,24 @@ export const STATUSES = [
 ]
 export const PRIORITIES = ["None", "Urgent", "High", "Medium", "Low"]
 
+export function priorityValue(raw) {
+  if (raw == null || raw === "") return 0
+  if (typeof raw === "object") {
+    if (raw.value != null && raw.value !== "") return priorityValue(raw.value)
+    if (raw.name != null && raw.name !== "") return priorityValue(raw.name)
+    return 0
+  }
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= 0 && raw < PRIORITIES.length ? raw : 0
+  }
+  const str = String(raw).trim()
+  if (!str) return 0
+  const byName = PRIORITIES.findIndex(p => p.toLowerCase() === str.toLowerCase())
+  if (byName >= 0) return byName
+  const num = Number(str)
+  return Number.isInteger(num) && num >= 0 && num < PRIORITIES.length ? num : 0
+}
+
 function name(value) {
   return String(value?.name ?? value?.displayName ?? value?.value ?? value ?? "")
 }
@@ -553,9 +571,7 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
     value.append(...contents)
     props.append(el("dt", "", label), value)
   }
-  const priority = name(ticket.priority)
-  const priorityNum = Number.isInteger(Number(priority)) && Number(priority) >= 0 && Number(priority) < PRIORITIES.length
-    ? Number(priority) : 0
+  const priorityNum = priorityValue(ticket.priority)
   if (editable) {
     const statusSelect = el("select", "prop-select")
     statusSelect.setAttribute("aria-label", "Status")
@@ -582,7 +598,7 @@ function properties(ticket, { cycles = [], folders = [], editable = false } = {}
     add("Priority", prioSelect)
   } else {
     add("Status", marker(ticket.status), name(ticket.status))
-    add("Priority", PRIORITIES[Number(priority)] ?? priority)
+    add("Priority", PRIORITIES[priorityNum])
   }
   add("Assignee", name(ticket.assignee) || "Unassigned")
 

@@ -248,24 +248,35 @@ try {
   await expect(detail.locator(".description strong")).toHaveText("custom")
   await expect(detail.locator(".description code")).toHaveText("AQU-###")
 
-  // Inline status update and Markdown comment on AQU-102
+  // Inline status and priority updates, and Markdown comment on AQU-102
+  await expect(detail.getByLabel("Priority")).toHaveValue("2")
+  await detail.getByLabel("Priority").selectOption("1")
+  await expect(detail.getByLabel("Priority")).toHaveValue("1")
   await detail.getByLabel("Status").selectOption("Dispatched")
   await expect(detail.getByLabel("Status")).toHaveValue("Dispatched")
+  await expect(detail.getByLabel("Priority")).toHaveValue("1")
   await detail.getByLabel("Add comment").fill("First **native** comment.")
   await detail.getByRole("button", { name: "Post comment" }).click()
   await expect(detail.locator(".entry .prose strong")).toHaveText("native")
 
-  // Edit title via modal, then delete with two-step confirm
+  // Edit title and priority via modal, then delete with two-step confirm
   await detail.getByRole("button", { name: "Edit" }).click()
   await expect(ticketModal).toBeVisible()
+  await expect(ticketModal.getByLabel("Priority")).toHaveValue("1")
   await ticketModal.getByLabel("Title").fill("Ship native Leisure tickets v2")
+  await ticketModal.getByLabel("Priority").selectOption("3")
   await ticketModal.getByRole("button", { name: "Save changes" }).click()
   await expect(detail.getByRole("heading")).toHaveText("Ship native Leisure tickets v2")
+  await expect(detail.getByLabel("Priority")).toHaveValue("3")
 
   await detail.getByRole("button", { name: "Delete" }).click()
   await detail.getByRole("button", { name: "Confirm delete" }).click()
   await expect(page.locator("#status")).toContainText("Deleted AQU-102.")
   await expect(detail.locator(".byline .number")).toHaveText("AQU-101")
+
+  // Inline priority update on a Linear-mirrored ticket
+  await detail.getByLabel("Priority").selectOption("2")
+  await expect(detail.getByLabel("Priority")).toHaveValue("2")
 
   // Remove a Linear-synced tag directly from the ticket's tag list
   await expect(detail.getByRole("button", { name: "Remove tag LinearSync" })).toBeVisible()
