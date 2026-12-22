@@ -45,6 +45,8 @@ if (!hosted) {
   syncTicketUrl(pendingTicketId)
 }
 if (key) sessionStorage.setItem("launch", key)
+// Pulse (metrics, deliverables, rocks) is served by the hosted dashboard only.
+el("pulse-link").hidden = !hosted
 
 let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
 let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false

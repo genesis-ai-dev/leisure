@@ -9,14 +9,19 @@ import {
   enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
   resolvePerson, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
+import { handlePulseAction, loadPulse, revenueAllowed } from "./pulse.mjs"
 import {
   fetchLocalSummariesByUuids, getLocalTicket, localIndexRows, mergeIndexRows, searchLocalIndexRows,
 } from "./tickets.mjs"
 
-const assets = new Set(["/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css"])
+const assets = new Set([
+  "/", "/app.mjs", "/views.mjs", "/markdown.mjs", "/site.mjs", "/style.css", "/pulse", "/pulse.mjs",
+])
+const pages = new Set(["/", "/pulse"])
 const ticketRoute = /^\/AQU-[1-9]\d{0,9}$/i
 const reads = new Set(["/list", "/brief"])
 const writes = new Set(["/cycles", "/folders", "/tags", "/statuses", "/people", "/clusters", "/ticket", "/attachments"])
+const pulse = new Set(["/pulse/data", "/pulse/save"])
 const headers = {
   // Keep the zone's automatic analytics script out of the dashboard.
   "Cache-Control": "private, no-store, no-transform",
@@ -233,7 +238,7 @@ export async function dashboard(request, env, links = {}) {
       const asset = await env.ASSETS.fetch(new Request(site + assetPath, { method: request.method }))
       if (asset.status !== 200) return reply(404)
       const type = assetPath.endsWith(".mjs") ? "text/javascript" :
-        assetPath === "/" ? "text/html" : "text/css"
+        pages.has(assetPath) ? "text/html" : "text/css"
       return new Response(asset.body, { headers: { ...headers, "Content-Type": type + "; charset=utf-8" } })
     }
     const attachmentMatch =
@@ -289,7 +294,7 @@ export async function dashboard(request, env, links = {}) {
         throw err
       }
     }
-    if (!reads.has(pathname) && !writes.has(pathname) &&
+    if (!reads.has(pathname) && !writes.has(pathname) && !pulse.has(pathname) &&
         !["/login", "/logout"].includes(pathname)) return reply(404)
     if (request.method !== "POST") return reply(405)
     if (request.headers.get("Origin") !== site ||
@@ -303,6 +308,18 @@ export async function dashboard(request, env, links = {}) {
     if (pathname === "/login") return await login(request, env, data)
     const { status, email, username } = await access(env, token)
     if (status !== 200) return reply(status)
+    if (pulse.has(pathname)) {
+      // Revenue stays hidden unless this account is named in PULSE_REVENUE_READERS.
+      const allowRevenue = revenueAllowed(env.PULSE_REVENUE_READERS, email, username)
+      try {
+        return reply(200, pathname === "/pulse/data"
+          ? await loadPulse(env.DB, { year: data.year, includeRevenue: allowRevenue })
+          : await handlePulseAction(env.DB, data, { allowRevenue, source: username || email }))
+      } catch (err) {
+        if (err?.status) return reply(err.status, { error: err.message })
+        throw err
+      }
+    }
     if (writes.has(pathname)) {
       try {
         let payload = data

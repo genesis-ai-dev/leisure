@@ -23,6 +23,11 @@ const EXPECTED_TABLES = [
   "clusters",
   "ticket_clusters",
   "ticket_attachments",
+  "partners",
+  "partner_metrics",
+  "revenue_entries",
+  "deliverables",
+  "rocks",
 ]
 
 export function resolveDatabase(configPath, overrideName) {

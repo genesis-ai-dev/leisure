@@ -170,3 +170,75 @@ CREATE TABLE IF NOT EXISTS ticket_attachments (
 
 CREATE INDEX IF NOT EXISTS idx_ticket_attachments_ticket
   ON ticket_attachments(ticket_uuid, created_at ASC);
+
+-- Pulse: leadership metrics shown at /pulse on the dashboard.
+-- Partner usage numbers arrive through POST /v1/pulse/metrics (one row per
+-- partner, product, metric and month, overwritten on each report).
+CREATE TABLE IF NOT EXISTS partners (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  key_partner INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+-- partner_id is '' for numbers that belong to no single partner.
+CREATE TABLE IF NOT EXISTS partner_metrics (
+  partner_id TEXT NOT NULL DEFAULT '',
+  product TEXT NOT NULL CHECK (product IN ('aquilla','langquest','codex')),
+  metric TEXT NOT NULL CHECK (metric IN
+    ('cells_translated','projects_started','bible_projects_started','bible_projects_running')),
+  month TEXT NOT NULL CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'),
+  value INTEGER NOT NULL CHECK (value >= 0),
+  source TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (partner_id, product, metric, month)
+);
+
+CREATE INDEX IF NOT EXISTS idx_partner_metrics_month ON partner_metrics(month);
+
+-- Commercial revenue, one row per payment or invoice line. Amounts are in cents.
+CREATE TABLE IF NOT EXISTS revenue_entries (
+  id TEXT PRIMARY KEY,
+  partner_id TEXT NOT NULL REFERENCES partners(id),
+  month TEXT NOT NULL CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'),
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  kind TEXT NOT NULL DEFAULT 'other' CHECK (kind IN ('platform','support','build','other')),
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_revenue_entries_month ON revenue_entries(month);
+
+-- Promises made to partners, with one owner and a due date each.
+CREATE TABLE IF NOT EXISTS deliverables (
+  id TEXT PRIMARY KEY,
+  partner_id TEXT NOT NULL REFERENCES partners(id),
+  title TEXT NOT NULL,
+  owner TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','shipped','dropped')),
+  shipped_at TEXT NOT NULL DEFAULT '',
+  ticket TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_deliverables_due ON deliverables(status, due_date);
+
+-- Quarterly rocks.
+CREATE TABLE IF NOT EXISTS rocks (
+  id TEXT PRIMARY KEY,
+  year INTEGER NOT NULL CHECK (year BETWEEN 2000 AND 2100),
+  quarter INTEGER NOT NULL CHECK (quarter BETWEEN 1 AND 4),
+  title TEXT NOT NULL,
+  owner TEXT NOT NULL DEFAULT '',
+  done_means TEXT NOT NULL DEFAULT '',
+  goal TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'on_track' CHECK (status IN ('on_track','off_track','done','dropped')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rocks_year ON rocks(year, quarter);

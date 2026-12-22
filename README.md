@@ -57,6 +57,7 @@ pnpm test:browser
 | [CLI](leisure/aq.mjs) | Downloads, verifies and queries a local SQLite replica. |
 | [Explorer](leisure/explorer.mjs) | Serves the [browser UI](leisure/web) on your machine. |
 | [Dashboard](leisure/dash.mjs) | Serves the same UI from a Cloudflare Worker. |
+| [Pulse](leisure/pulse.mjs) | Tracks partner metrics, revenue, deliverables and rocks. See the [guide](leisure/README.md#pulse-metrics). |
 | [Read API](leisure/worker.mjs) | Serves snapshots and private uploads to authorized readers. |
 | [Operator](leisure/watch.mjs) | Refreshes the mirror and compares it with Linear. |
 | [Lab](leisure/lab.mjs) | Exercises offline drafts and a local event journal. |

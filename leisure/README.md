@@ -146,6 +146,52 @@ its SHA-256 hash. An operator reviews and applies the grant to D1.
 Never share the token. To revoke access, remove the matching kind and
 subject from `readers`. Revocation stops future requests.
 
+## Pulse metrics
+
+The hosted dashboard serves a leadership page at `/pulse`. It shows a
+partner leaderboard of cells translated, projects started, Bible projects
+by product, commercial revenue, partner deliverables and quarterly rocks.
+Apply [schema.sql](schema.sql) before first use (`pnpm deploy:migrate`).
+
+### Report numbers automatically
+
+A scheduled job reports monthly counts to the read API with a reader
+token. Each report replaces the stored value for that partner, product,
+metric and month, so a job can safely resend the month so far every day.
+
+```sh
+curl -X POST "$LEISURE_API_URL/v1/pulse/metrics" \
+  -H "Authorization: Bearer $LEISURE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"samples":[{"partner":"Sample Partner","product":"aquilla",
+       "metric":"cells_translated","month":"2027-01","value":1200}]}'
+```
+
+| Field | Values |
+| --- | --- |
+| `product` | `aquilla`, `langquest` or `codex` |
+| `metric` | `cells_translated`, `projects_started`, `bible_projects_started` or `bible_projects_running` |
+| `month` | `YYYY-MM` |
+| `value` | A whole number. Send the full count for the month, not the change. |
+| `partner` | A partner name. New names are added. Leave it out for a number tied to no partner. |
+
+`bible_projects_running` is a count taken at the end of a month. The page
+shows the newest month reported. The other metrics add up across months.
+Send at most 500 samples per request. `GET /v1/pulse?year=2027` returns
+everything the page shows. `POST /v1/pulse` takes the same actions as the
+page, such as `rock-create` and `deliverable-update`.
+
+### Limit who sees revenue
+
+Revenue is hidden from everyone by default. Set the `PULSE_REVENUE_READERS`
+secret on both Workers to a comma-separated list of dashboard emails or
+usernames and API reader labels. Only those readers can see or change
+revenue. Every other Pulse section is visible to every reader.
+
+```sh
+pnpm exec wrangler secret put PULSE_REVENUE_READERS -c leisure/dash.wrangler.jsonc
+pnpm exec wrangler secret put PULSE_REVENUE_READERS -c leisure/wrangler.jsonc
+```
+
 ## Automatic comparison
 
 You supply the schedule and the authenticated Linear connector. The

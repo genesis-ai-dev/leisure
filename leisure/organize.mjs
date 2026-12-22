@@ -32,13 +32,13 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 // eslint-disable-next-line no-control-regex -- Strip control characters from user input.
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/gu
 
-function orgError(message, status = 400) {
+export function orgError(message, status = 400) {
   const err = new Error(message)
   err.status = status
   return err
 }
 
-function cleanText(value, max, label, required = false) {
+export function cleanText(value, max, label, required = false) {
   if (value == null) {
     if (required) throw orgError(`${label} is required`)
     return ""
@@ -50,7 +50,7 @@ function cleanText(value, max, label, required = false) {
   return text
 }
 
-function cleanDate(value, label) {
+export function cleanDate(value, label) {
   if (typeof value !== "string" || !DATE_RE.test(value.trim())) {
     throw orgError(`${label} must use YYYY-MM-DD format`)
   }
@@ -231,7 +231,7 @@ async function loadStatusMap(io) {
   return new Map(list.map(s => [s.name.toLowerCase(), s]))
 }
 
-function adapter(db) {
+export function adapter(db) {
   if (typeof db.batch === "function") {
     return {
       isD1: true,

@@ -61,7 +61,7 @@ export function fixture(rows) {
     },
     ASSETS: { fetch(request) {
       const path = new URL(request.url).pathname
-      const file = path === "/" ? "/index.html" : path
+      const file = path === "/" ? "/index.html" : path === "/pulse" ? "/pulse.html" : path
       return new Response(readFileSync(new URL("../leisure/web" + file, import.meta.url)))
     } },
     DEV_IDENTITY: { fetch(url, init) {
