@@ -354,10 +354,10 @@ export async function deleteRock(db, id) {
   return { id: cleanId, deleted: true }
 }
 
-// Revenue is shown only to the people named in PULSE_REVENUE_READERS, a
-// comma-separated list of dashboard emails, usernames or API reader labels.
-// With the setting empty, nobody sees revenue.
-export function revenueAllowed(setting, ...identities) {
+// Pulse holds revenue and partner usage, so it is closed to everyone except
+// the people named in PULSE_READERS, a comma-separated list of dashboard
+// emails, usernames or API reader labels. With the setting empty, nobody gets in.
+export function pulseAllowed(setting, ...identities) {
   const allowed = new Set(String(setting ?? "").toLowerCase().split(/[,\s]+/u).filter(Boolean))
   return identities.some(value => value && allowed.has(String(value).trim().toLowerCase()))
 }
@@ -405,13 +405,13 @@ async function tablesReady(io) {
   return rows.length === TABLES.length
 }
 
-export async function loadPulse(db, { year, includeRevenue = false, now = Date.now() } = {}) {
+export async function loadPulse(db, { year, now = Date.now() } = {}) {
   const io = adapter(db)
   const today = todayISO(now)
   const selected = cleanYear(year, Number(today.slice(0, 4)))
   const months = monthsOf(selected)
   const base = {
-    ready: false, year: selected, months, today, products: PRODUCTS, revenueVisible: includeRevenue,
+    ready: false, year: selected, months, today, products: PRODUCTS,
     revenueKinds: REVENUE_KINDS, deliverableStatuses: DELIVERABLE_STATUSES, rockStatuses: ROCK_STATUSES,
   }
   // The dashboard can deploy before the schema migration runs.
@@ -474,8 +474,6 @@ export async function loadPulse(db, { year, includeRevenue = false, now = Date.n
       `SELECT ${ROCK_COLUMNS} FROM rocks WHERE year=? ORDER BY quarter ASC, created_at ASC`, selected,
     )).map(formatRock),
   }
-  if (!includeRevenue) return pulse
-
   const entries = await io.all(
     "SELECT id,partner_id,month,amount_cents,currency,kind,note,created_at FROM revenue_entries " +
     "ORDER BY month DESC, created_at DESC")
@@ -499,15 +497,13 @@ export async function loadPulse(db, { year, includeRevenue = false, now = Date.n
   return pulse
 }
 
-export async function handlePulseAction(db, data, { allowRevenue = false, source = "" } = {}) {
+export async function handlePulseAction(db, data, { source = "" } = {}) {
   switch (data?.action) {
     case "partner-save": return await savePartner(db, data)
     case "partner-delete": return await deletePartner(db, data.id)
     case "metrics-record": return await recordMetrics(db, data, { source })
-    case "revenue-add":
-    case "revenue-delete":
-      if (!allowRevenue) throw orgError("Revenue is limited to the people named in PULSE_REVENUE_READERS", 403)
-      return data.action === "revenue-add" ? await addRevenue(db, data) : await deleteRevenue(db, data.id)
+    case "revenue-add": return await addRevenue(db, data)
+    case "revenue-delete": return await deleteRevenue(db, data.id)
     case "deliverable-create": return await createDeliverable(db, data)
     case "deliverable-update": return await updateDeliverable(db, data)
     case "deliverable-delete": return await deleteDeliverable(db, data.id)

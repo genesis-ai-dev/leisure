@@ -9,7 +9,7 @@ import {
   enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
   resolvePerson, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
-import { handlePulseAction, loadPulse, revenueAllowed } from "./pulse.mjs"
+import { handlePulseAction, loadPulse, pulseAllowed } from "./pulse.mjs"
 import {
   fetchLocalSummariesByUuids, getLocalTicket, localIndexRows, mergeIndexRows, searchLocalIndexRows,
 } from "./tickets.mjs"
@@ -152,7 +152,7 @@ async function brief(db, { id, digest }, links) {
 async function list(db, {
   query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
   tags = [], tagMode = "all", offset = 0, digest,
-}, { keepSignedIn = false, token = "" } = {}) {
+}, { keepSignedIn = false, token = "", pulse = false } = {}) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !digest)) return reply(400)
   const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
@@ -223,7 +223,7 @@ async function list(db, {
     return raw ? summarizeRow(raw, org) : null
   }).filter(Boolean)
   return reply(200, {
-    ...page, rows, snapshot, account: true, editable: true,
+    ...page, rows, snapshot, account: true, editable: true, pulse,
     ...(keepSignedIn ? { keepSignedIn: true } : {}),
     ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
   }, keepSignedIn && token ? cookie(token, true) : {})
@@ -309,12 +309,14 @@ export async function dashboard(request, env, links = {}) {
     const { status, email, username } = await access(env, token)
     if (status !== 200) return reply(status)
     if (pulse.has(pathname)) {
-      // Revenue stays hidden unless this account is named in PULSE_REVENUE_READERS.
-      const allowRevenue = revenueAllowed(env.PULSE_REVENUE_READERS, email, username)
+      // Signing in is not enough: the account must be named in PULSE_READERS.
+      if (!pulseAllowed(env.PULSE_READERS, email, username)) {
+        return reply(403, { error: "Pulse is limited to the people named in PULSE_READERS" })
+      }
       try {
         return reply(200, pathname === "/pulse/data"
-          ? await loadPulse(env.DB, { year: data.year, includeRevenue: allowRevenue })
-          : await handlePulseAction(env.DB, data, { allowRevenue, source: username || email }))
+          ? await loadPulse(env.DB, { year: data.year })
+          : await handlePulseAction(env.DB, data, { source: username || email }))
       } catch (err) {
         if (err?.status) return reply(err.status, { error: err.message })
         throw err
@@ -337,7 +339,9 @@ export async function dashboard(request, env, links = {}) {
       }
     }
     return pathname === "/list"
-      ? await list(env.DB, data, { keepSignedIn, token })
+      ? await list(env.DB, data, {
+        keepSignedIn, token, pulse: pulseAllowed(env.PULSE_READERS, email, username),
+      })
       : await brief(env.DB, data, links)
   } catch (err) {
     console.error(JSON.stringify({

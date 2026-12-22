@@ -176,21 +176,26 @@ curl -X POST "$LEISURE_API_URL/v1/pulse/metrics" \
 
 `bible_projects_running` is a count taken at the end of a month. The page
 shows the newest month reported. The other metrics add up across months.
-Send at most 500 samples per request. `GET /v1/pulse?year=2027` returns
-everything the page shows. `POST /v1/pulse` takes the same actions as the
-page, such as `rock-create` and `deliverable-update`.
+Send at most 500 samples per request. For readers
+[named in `PULSE_READERS`](#limit-who-sees-pulse), `GET /v1/pulse?year=2027`
+returns everything the page shows and `POST /v1/pulse` takes the same
+actions as the page, such as `rock-create` and `deliverable-update`.
 
-### Limit who sees revenue
+### Limit who sees Pulse
 
-Revenue is hidden from everyone by default. Set the `PULSE_REVENUE_READERS`
-secret on both Workers to a comma-separated list of dashboard emails or
-usernames and API reader labels. Only those readers can see or change
-revenue. Every other Pulse section is visible to every reader.
+Pulse is closed to everyone by default, including readers who can see
+every ticket. Set the `PULSE_READERS` secret to a comma-separated list.
+On the dashboard Worker, list account emails or usernames. On the read
+API Worker, list reader labels (the `owner` in the `readers` table).
 
 ```sh
-pnpm exec wrangler secret put PULSE_REVENUE_READERS -c leisure/dash.wrangler.jsonc
-pnpm exec wrangler secret put PULSE_REVENUE_READERS -c leisure/wrangler.jsonc
+pnpm exec wrangler secret put PULSE_READERS -c leisure/dash.wrangler.jsonc
+pnpm exec wrangler secret put PULSE_READERS -c leisure/wrangler.jsonc
 ```
+
+Only listed accounts see the Pulse link, open the page or read
+`/v1/pulse`. Any reader token can still report counts to
+`/v1/pulse/metrics`, so a feed job needs no access to stored numbers.
 
 ## Automatic comparison
 

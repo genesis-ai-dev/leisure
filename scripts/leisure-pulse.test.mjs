@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import worker from "../leisure/worker.mjs"
 import { dashboard } from "../leisure/dash.mjs"
 import {
-  createDeliverable, createRock, handlePulseAction, loadPulse, recordMetrics, revenueAllowed,
+  createDeliverable, createRock, handlePulseAction, loadPulse, pulseAllowed, recordMetrics,
   updateDeliverable,
 } from "../leisure/pulse.mjs"
 import { schema, sha } from "../leisure/snapshot.mjs"
@@ -70,7 +70,7 @@ describe("Pulse metrics", () => {
       // Running is a point-in-time count, so the newest month wins.
       expect(byProduct.aquilla).toMatchObject({ yearTotal: 3, running: 12, runningAsOf: "2027-03" })
       expect(pulse.bible.totals).toMatchObject({ yearTotal: 7, running: 17 })
-      expect(pulse.revenue).toBeUndefined()
+      expect(pulse.revenue).toEqual({ byCurrency: [], entries: [] })
     } finally {
       db.close()
     }
@@ -127,22 +127,20 @@ describe("Pulse metrics", () => {
     }
   })
 
-  it("keeps revenue away from readers who are not named", async () => {
+  it("matches the reader list and reports revenue by currency", async () => {
     const db = memory()
     try {
-      expect(revenueAllowed("", "ada@example.invalid")).toBe(false)
-      expect(revenueAllowed(undefined, "ada@example.invalid")).toBe(false)
-      expect(revenueAllowed("ada@example.invalid, bob", "", "Ada@Example.invalid")).toBe(true)
-      expect(revenueAllowed("ada@example.invalid", "eve@example.invalid")).toBe(false)
+      expect(pulseAllowed("", "ada@example.invalid")).toBe(false)
+      expect(pulseAllowed(undefined, "ada@example.invalid")).toBe(false)
+      expect(pulseAllowed("ada@example.invalid, bob", "", "Ada@Example.invalid")).toBe(true)
+      expect(pulseAllowed("ada@example.invalid", "eve@example.invalid")).toBe(false)
 
       const add = { action: "revenue-add", partner: "Sample Partner A", month: "2027-02", amount: 1500.5, kind: "platform" }
-      await expect(handlePulseAction(db, add)).rejects.toMatchObject({ status: 403 })
-      await handlePulseAction(db, add, { allowRevenue: true })
-      await handlePulseAction(db, { ...add, month: "2027-03", amount: "250" }, { allowRevenue: true })
-      await handlePulseAction(db, { ...add, partner: "Sample Partner B", currency: "cad", amount: 99 }, { allowRevenue: true })
+      await handlePulseAction(db, add)
+      await handlePulseAction(db, { ...add, month: "2027-03", amount: "250" })
+      await handlePulseAction(db, { ...add, partner: "Sample Partner B", currency: "cad", amount: 99 })
 
-      expect((await loadPulse(db, { year: 2027, now: NOW })).revenue).toBeUndefined()
-      const { revenue } = await loadPulse(db, { year: 2027, includeRevenue: true, now: NOW })
+      const { revenue } = await loadPulse(db, { year: 2027, now: NOW })
       // Currencies are reported side by side, never added together.
       expect(revenue.byCurrency.map(group => [group.currency, group.totals.yearTotal])).toEqual([
         ["CAD", 99], ["USD", 1750.5],
@@ -165,7 +163,7 @@ describe("Pulse metrics", () => {
 })
 
 describe("Pulse API and dashboard routes", () => {
-  it("accepts the metrics feed on the API Worker and gates revenue by reader label", async () => {
+  it("accepts the metrics feed from any reader but closes everything else to unnamed readers", async () => {
     const sqlite = memory()
     const token = "leisure_" + randomBytes(32).toString("hex")
     sqlite.prepare("INSERT INTO readers VALUES('device', ?, 'metrics-bot')").run(sha(token))
@@ -187,23 +185,28 @@ describe("Pulse API and dashboard routes", () => {
       expect(sqlite.prepare("SELECT source FROM partner_metrics").get().source).toBe("metrics-bot")
       expect((await call("/v1/pulse/metrics", { samples: [{ product: "aquilla" }] })).status).toBe(400)
 
+      // The feed bot can report, but it cannot read Pulse or change anything else.
       const revenue = { action: "revenue-add", partner: "Sample Partner A", month: "2027-02", amount: 10 }
+      const rock = { action: "rock-create", year: 2027, quarter: 1, title: "Baseline live" }
       expect((await call("/v1/pulse", revenue)).status).toBe(403)
-      const hidden = await (await call("/v1/pulse?year=2027")).json()
-      expect(hidden.cells.totals.yearTotal).toBe(42)
-      expect(hidden.revenueVisible).toBe(false)
-      expect(hidden.revenue).toBeUndefined()
+      expect((await call("/v1/pulse", rock)).status).toBe(403)
+      const closed = await call("/v1/pulse?year=2027")
+      expect(closed.status).toBe(403)
+      expect(Object.keys(await closed.json())).toEqual(["error"])
+      env.PULSE_READERS = "someone-else"
+      expect((await call("/v1/pulse?year=2027")).status).toBe(403)
 
-      env.PULSE_REVENUE_READERS = "metrics-bot"
+      env.PULSE_READERS = "someone-else, metrics-bot"
       expect((await call("/v1/pulse", revenue)).status).toBe(200)
       const shown = await (await call("/v1/pulse?year=2027")).json()
+      expect(shown.cells.totals.yearTotal).toBe(42)
       expect(shown.revenue.byCurrency[0].totals.yearTotal).toBe(10)
     } finally {
       sqlite.close()
     }
   })
 
-  it("serves the page and data on the dashboard only to a signed-in session", async () => {
+  it("serves Pulse data on the dashboard only to signed-in accounts named in PULSE_READERS", async () => {
     const hosted = fixture([sample(1)])
     const post = (path, body, cookie) => dashboard(new Request(site + path, {
       method: "POST",
@@ -226,18 +229,26 @@ describe("Pulse API and dashboard routes", () => {
       const login = await post("/login", { username: "qa", password: "secret" })
       const cookie = login.headers.get("Set-Cookie").split(";")[0]
 
-      const rock = await post("/pulse/save", { action: "rock-create", year: 2027, quarter: 1, title: "Baseline live" }, cookie)
-      expect(rock.status).toBe(200)
+      // A signed-in ticket reader who is not on the list gets nothing from Pulse.
+      const rock = { action: "rock-create", year: 2027, quarter: 1, title: "Baseline live" }
       const revenue = { action: "revenue-add", partner: "Sample Partner A", month: "2027-01", amount: 5 }
-      expect((await post("/pulse/save", revenue, cookie)).status).toBe(403)
-      expect((await post("/pulse/save", { action: "nope" }, cookie)).status).toBe(400)
-      const data = await (await post("/pulse/data", { year: 2027 }, cookie)).json()
-      expect(data.rocks.map(r => r.title)).toEqual(["Baseline live"])
-      expect(data.revenueVisible).toBe(false)
+      for (const list of [undefined, "", "someone@example.invalid"]) {
+        hosted.env.PULSE_READERS = list
+        const denied = await post("/pulse/data", { year: 2027 }, cookie)
+        expect(denied.status).toBe(403)
+        expect(Object.keys(await denied.json())).toEqual(["error"])
+        expect((await post("/pulse/save", rock, cookie)).status).toBe(403)
+        expect((await post("/pulse/save", revenue, cookie)).status).toBe(403)
+        expect((await (await post("/list", {}, cookie)).json()).pulse).toBe(false)
+      }
 
-      hosted.env.PULSE_REVENUE_READERS = "qa@example.invalid"
+      hosted.env.PULSE_READERS = "someone@example.invalid, QA@example.invalid"
+      expect((await (await post("/list", {}, cookie)).json()).pulse).toBe(true)
+      expect((await post("/pulse/save", rock, cookie)).status).toBe(200)
       expect((await post("/pulse/save", revenue, cookie)).status).toBe(200)
+      expect((await post("/pulse/save", { action: "nope" }, cookie)).status).toBe(400)
       const open = await (await post("/pulse/data", { year: 2027 }, cookie)).json()
+      expect(open.rocks.map(r => r.title)).toEqual(["Baseline live"])
       expect(open.revenue.entries).toHaveLength(1)
     } finally {
       hosted.close()

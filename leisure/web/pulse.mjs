@@ -78,8 +78,16 @@ function problem(error) {
     status.textContent = ""
     return
   }
-  status.textContent = error?.detail ||
-    (error?.status === 403 ? "You do not have access to that." : "Pulse is unavailable. Try again.")
+  if (error?.status === 403) {
+    pulse = null
+    root.replaceChildren(h("section", { class: "pulse-card pulse-notice" },
+      h("h2", { text: "You do not have access to Pulse" }),
+      h("p", { text: "Pulse is limited to a named list of people. Ask an operator to add your account." }),
+    ))
+    status.textContent = ""
+    return
+  }
+  status.textContent = error?.detail || "Pulse is unavailable. Try again."
 }
 
 async function save(action, data, message) {
@@ -265,10 +273,6 @@ function bible() {
 }
 
 function revenue() {
-  if (!pulse.revenueVisible) {
-    return card("Commercial revenue", "", h("p", { class: "empty",
-      text: "Revenue is shown only to the people named in the PULSE_REVENUE_READERS setting." }))
-  }
   const { byCurrency, entries } = pulse.revenue
   const tables = byCurrency.length ? byCurrency.map(group => [
     byCurrency.length > 1 ? h("h3", { text: group.currency }) : null,

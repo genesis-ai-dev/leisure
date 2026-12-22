@@ -12,7 +12,7 @@ import {
   enrichTicket, filterAndPage, findCycle, findFolder, handleOrgAction,
   listStatuses, loadOrgState, resolvePerson, rolloverExpiredCycles,
 } from "./organize.mjs"
-import { handlePulseAction, loadPulse, recordMetrics, revenueAllowed } from "./pulse.mjs"
+import { handlePulseAction, loadPulse, pulseAllowed, recordMetrics } from "./pulse.mjs"
 import {
   addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
   fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
@@ -626,21 +626,23 @@ export default {
         return reply({ error: "Method not allowed" }, 405)
       }
 
-      // Pulse metrics. /v1/pulse/metrics is the feed for scheduled jobs that
-      // report monthly counts; revenue needs a reader named in PULSE_REVENUE_READERS.
+      // Pulse metrics. Any reader may report counts to /v1/pulse/metrics, so a
+      // feed job needs no access to what is stored. Reading Pulse or changing
+      // anything else needs a reader label named in PULSE_READERS.
       if (pathname === "/v1/pulse" || pathname === "/v1/pulse/metrics") {
-        const allowRevenue = revenueAllowed(env.PULSE_REVENUE_READERS, actor.owner)
-        if (request.method === "GET" && pathname === "/v1/pulse") {
-          return reply(await loadPulse(db, {
-            year: searchParams.get("year") ?? undefined, includeRevenue: allowRevenue,
-          }))
+        const feed = pathname === "/v1/pulse/metrics"
+        if (!feed && !pulseAllowed(env.PULSE_READERS, actor.owner)) {
+          return reply({ error: "Pulse is limited to the readers named in PULSE_READERS" }, 403)
+        }
+        if (request.method === "GET" && !feed) {
+          return reply(await loadPulse(db, { year: searchParams.get("year") ?? undefined }))
         }
         if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405)
         const parsed = await readJsonBody(request)
         if (parsed.error) return reply({ error: parsed.error }, parsed.status)
-        return reply(pathname === "/v1/pulse/metrics"
+        return reply(feed
           ? await recordMetrics(db, parsed.data, { source: actor.owner })
-          : await handlePulseAction(db, parsed.data, { allowRevenue, source: actor.owner }))
+          : await handlePulseAction(db, parsed.data, { source: actor.owner }))
       }
 
       // Snapshot sync & file mirror endpoints (read-only)

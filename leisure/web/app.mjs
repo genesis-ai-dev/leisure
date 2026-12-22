@@ -45,8 +45,6 @@ if (!hosted) {
   syncTicketUrl(pendingTicketId)
 }
 if (key) sessionStorage.setItem("launch", key)
-// Pulse (metrics, deliverables, rocks) is served by the hosted dashboard only.
-el("pulse-link").hidden = !hosted
 
 let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
 let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false
@@ -620,6 +618,8 @@ async function load({
     loadedQuery = query
     account = signedIn = data.account
     editable = !!data.editable
+    // Pulse is hosted-only and limited to a named list of people.
+    el("pulse-link").hidden = !(hosted && data.pulse)
     digest = data.snapshot.digest
     freshness = data
     statuses = data.statuses?.length ? data.statuses : DEFAULT_STATUSES
