@@ -52,6 +52,65 @@ let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = 
 let rows = [], selected, currentTicket = null, digest
 let listing = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
 let freshness, loadedQuery, idle
+const listCache = new Map()
+const briefCache = new Map()
+const MAX_LIST_CACHE = 30
+const MAX_BRIEF_CACHE = 80
+
+function listCacheKey(query = search.value) {
+  return JSON.stringify([
+    query, lane, cycleId, folderId, clusterId, assigneeFilter, selectedTags, tagMode,
+  ])
+}
+
+function clearCaches() {
+  listCache.clear()
+  briefCache.clear()
+}
+
+function rememberList(keyStr, data) {
+  if (listCache.has(keyStr)) listCache.delete(keyStr)
+  listCache.set(keyStr, { digest: data.snapshot?.digest, data })
+  if (listCache.size > MAX_LIST_CACHE) listCache.delete(listCache.keys().next().value)
+}
+
+function rememberBrief(ticket, snapshotDigest = digest) {
+  if (!ticket?.id) return
+  if (briefCache.has(ticket.id)) briefCache.delete(ticket.id)
+  briefCache.set(ticket.id, { digest: snapshotDigest, ticket })
+  if (briefCache.size > MAX_BRIEF_CACHE) briefCache.delete(briefCache.keys().next().value)
+}
+
+function syncNavSelection() {
+  for (const btn of el("sidebar").querySelectorAll("[data-lane]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.lane === lane))
+  }
+  const activePersonKey = assigneeFilter.toLowerCase()
+  for (const btn of el("people-nav").querySelectorAll("[data-person]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.person.toLowerCase() === activePersonKey))
+  }
+  for (const btn of el("cycles-nav").querySelectorAll("[data-cycle]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.cycle === cycleId))
+  }
+  for (const btn of el("folders-nav").querySelectorAll("[data-folder]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.folder === folderId))
+  }
+  const tagKeys = new Set(selectedTags.map(t => t.toLowerCase()))
+  for (const btn of el("tags-nav").querySelectorAll("[data-filter-tag]")) {
+    btn.setAttribute("aria-pressed", String(tagKeys.has(btn.dataset.filterTag.toLowerCase())))
+  }
+  for (const btn of el("clusters-nav").querySelectorAll("[data-cluster]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.cluster === clusterId))
+  }
+  const activeCycle = cycles.find(c => c.id === cycleId) ?? null
+  const activeFolder = folders.find(f => f.id === folderId) ?? null
+  const activeCluster = clusters.find(c => c.id === clusterId) ?? null
+  const activePerson = assigneeFilter && assigneeFilter !== "none"
+    ? (findPerson(people, assigneeFilter) ?? null) : null
+  el("heading").textContent = activeCycle?.name || activeFolder?.name ||
+    activeCluster?.name || (clusterId === "none" ? "Unclustered tickets" : "") ||
+    activePerson?.username || lane
+}
 let folderColor = "pine", tagColor = "slate", statusColor = "slate", personColor = "pine"
 let personAvatarData = "", rolloverFromId = ""
 let manageTab = "cycles", manageFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
@@ -206,6 +265,7 @@ async function uploadSingleAttachment(ticketId, rawFile) {
     err.detail = payload?.error || "Could not upload attachment."
     throw err
   }
+  clearCaches()
   return payload
 }
 
@@ -375,6 +435,7 @@ async function api(path, data = {}) {
   }
   if (path === "login" || path === "list") keepSignedIn = Boolean(payload?.keepSignedIn)
   else if (path === "logout") keepSignedIn = false
+  if (path !== "list" && path !== "brief" && path !== "login") clearCaches()
   clearTimeout(idle)
   if (path !== "logout" && !keepSignedIn) idle = setTimeout(() => {
     if (hosted) return signIn()
@@ -435,6 +496,7 @@ function signIn(message = "", { loading = false } = {}) {
 function clear() {
   clearTimeout(idle)
   closeOrgDialogs()
+  clearCaches()
   listing++
   reading++
   clearTimeout(timer)
@@ -559,10 +621,12 @@ function applyTicketPatch(updated, options = {}) {
   }
   renderDetail(currentTicket, detailContext({ preserveState: true, ...options }))
   hydrateAttachmentImages()
+  listCache.clear()
+  rememberBrief(currentTicket)
 }
 
 async function select(id, open = true, {
-  silent = false, clearCommentDraft = false, clearTagDraft = false,
+  silent = false, clearCommentDraft = false, clearTagDraft = false, prefetched = false,
 } = {}) {
   const version = ++reading
   const sameTicket = Boolean(id && currentTicket?.id === id)
@@ -581,76 +645,71 @@ async function select(id, open = true, {
     if (hosted && signedIn) syncTicketUrl("")
     return renderDetail(null)
   }
-  let loadingTimer = null
-  if (!silent && !sameTicket) {
-    loadingTimer = setTimeout(() => {
-      if (version === reading) renderDetailLoading("Loading ticket…")
-    }, 150)
+  const cachedEntry = !silent && digest ? briefCache.get(id) : null
+  const cachedTicket = cachedEntry && cachedEntry.digest === digest ? cachedEntry.ticket : null
+  if (cachedTicket) {
+    currentTicket = cachedTicket
+    if (hosted && signedIn) syncTicketUrl(cachedTicket.id)
+    renderDetail(cachedTicket, detailContext({
+      preserveState: sameTicket,
+      clearCommentDraft,
+      clearTagDraft,
+    }))
+    hydrateAttachmentImages()
+    if (prefetched) return
+  } else if (!silent && !sameTicket) {
+    renderDetailLoading("Loading ticket…")
   }
   try {
     const ticket = await api("brief", { id, digest })
     if (version !== reading) return
     currentTicket = ticket
+    rememberBrief(ticket)
     if (hosted && signedIn) syncTicketUrl(ticket.id)
     renderDetail(ticket, detailContext({
-      preserveState: silent || sameTicket,
+      preserveState: silent || sameTicket || Boolean(cachedTicket),
       clearCommentDraft,
       clearTagDraft,
     }))
     hydrateAttachmentImages()
-    if (!silent) el("status").textContent = ""
+    if (!silent) setStatus("")
   } catch (error) {
     if (version !== reading) return
-    if (!silent) {
+    if (!silent && !cachedTicket) {
       currentTicket = null
       renderDetail(null)
     }
     problem(error)
-  } finally {
-    if (loadingTimer) clearTimeout(loadingTimer)
   }
 }
 
 async function load({
-  more = false, refresh = false, preserve = false, silent = false,
+  more = false, refresh = false, preserve = false, silent = false, navigate = false,
   refreshDetail = true, clearCommentDraft = false, clearTagDraft = false, statusMessage = "",
 } = {}) {
   clearTimeout(timer)
   const version = ++listing
   const query = search.value
+  const cacheKey = listCacheKey(query)
   const show = document.body.dataset.detail === "true" && (refresh || preserve || silent)
   const listWrap = el("list").parentElement
   const prevListScroll = silent ? listWrap.scrollTop : 0
   const myTicketId = selected
   const myMutation = ticketMutation
+  if (refresh) clearCaches()
+  if (navigate) syncNavSelection()
   if (!more && !silent) reading++
-  if (!silent) {
-    setStatus(refresh ? "Refreshing tickets…" : "", { loading: refresh })
-    el("refresh").classList.add("is-loading")
-    el("refresh").disabled = true
-  }
-  if (more) {
-    el("more").disabled = true
-    el("more").replaceChildren(inlineLoading("Loading more tickets…"))
-  }
-  let listLoadingTimer = null
-  if (!more && !silent) {
-    const initialBoot = !digest
-    listLoadingTimer = setTimeout(() => {
-      if (version !== listing) return
-      if (!rows.length) renderListLoading(refresh ? "Refreshing queue…" : "Hauling tickets…")
-      if (initialBoot && !currentTicket) renderDetailLoading("Hauling tickets…", { showWordmark: true })
-    }, 150)
-  }
-  try {
-    const data = await api("list", {
-      query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter, tags: selectedTags, tagMode,
-      offset: more ? rows.length : 0,
-      digest: more ? digest : undefined, refresh,
-    })
-    if (version !== listing) return
-    const prevOrgSig = silent
+
+  const cachedList = (!more && !refresh && !silent && digest) ? listCache.get(cacheKey) : null
+  const servedFromCache = Boolean(cachedList && cachedList.digest === digest)
+
+  const applyListData = async (data, { fromCache = false, revalidating = false } = {}) => {
+    const isSilentPass = silent || revalidating
+    const prevOrgSig = isSilentPass
       ? JSON.stringify([statuses, people, cycles, folders]) : ""
+    const prevRowSig = revalidating
+      ? JSON.stringify(rows.map(r => [r.id, r.status, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
+    if (digest && data.snapshot?.digest && data.snapshot.digest !== digest) clearCaches()
     loadedQuery = query
     account = signedIn = data.account
     editable = !!data.editable
@@ -664,7 +723,9 @@ async function load({
     clusters = data.clusters ?? []
     clusterMeta = data.clusterMeta ?? null
     unclusteredCount = data.unassigned?.cluster ?? 0
-    const orgChanged = silent && JSON.stringify([statuses, people, cycles, folders]) !== prevOrgSig
+    if (data.firstTicket) rememberBrief(data.firstTicket, digest)
+    if (!fromCache && !more) rememberList(cacheKey, data)
+    const orgChanged = isSilentPass && JSON.stringify([statuses, people, cycles, folders]) !== prevOrgSig
     if (lane !== "All tickets" && lane !== "Archived" &&
         !data.lanes?.some(l => l.name === lane)) {
       lane = "All tickets"
@@ -696,58 +757,105 @@ async function load({
       activeCluster?.name || (clusterId === "none" ? "Unclustered tickets" : "") ||
       activePerson?.username || lane
     el("count").textContent = data.total.toLocaleString()
-    rows = more ? [...rows, ...data.rows] : data.rows
-    renderLanes(data.lanes, lane, statuses)
-    renderPeople(people, assigneeFilter)
-    renderCycles(cycles, cycleId)
-    renderFolders(folders, folderId)
-    renderTags(tags, selectedTags)
-    renderClusters(clusters, clusterId, unclusteredCount)
-    renderContextBar({
-      cycle: activeCycle, folder: activeFolder, cluster: activeCluster, clusterId,
-      tag: activeTag, person: activePerson, editable, cycleCount: cycles.length,
-    })
-    renderFilterBar({
-      cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
-      cycleId, folderId, clusterId,
-      assignee: assigneeFilter, person: activePerson, selectedTags, tagMode,
-    })
-    if (manageDialog.open) refreshManageDialog()
-    el("more").hidden = rows.length >= data.total
+    const nextRows = more ? [...rows, ...data.rows] : data.rows
+    const nextRowSig = revalidating
+      ? JSON.stringify(nextRows.map(r => [r.id, r.status, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
+    const rowsChanged = !revalidating || nextRowSig !== prevRowSig || orgChanged
+    rows = nextRows
+    if (rowsChanged) {
+      renderLanes(data.lanes, lane, statuses)
+      renderPeople(people, assigneeFilter)
+      renderCycles(cycles, cycleId)
+      renderFolders(folders, folderId)
+      renderTags(tags, selectedTags)
+      renderClusters(clusters, clusterId, unclusteredCount)
+      renderContextBar({
+        cycle: activeCycle, folder: activeFolder, cluster: activeCluster, clusterId,
+        tag: activeTag, person: activePerson, editable, cycleCount: cycles.length,
+      })
+      renderFilterBar({
+        cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
+        cycleId, folderId, clusterId,
+        assignee: assigneeFilter, person: activePerson, selectedTags, tagMode,
+      })
+      if (manageDialog.open) refreshManageDialog()
+      el("more").hidden = rows.length >= data.total
+    }
     const inRows = rows.some(row => row.id === selected)
-    const keepCurrent = silent && Boolean(selected && currentTicket?.id === selected)
+    const keepCurrent = isSilentPass && Boolean(selected && currentTicket?.id === selected)
     const keep = keepCurrent || ((more || refresh || preserve) && inRows)
     const id = (!more && pendingTicketId) ? pendingTicketId : (keep ? selected : rows[0]?.id)
-    renderList(rows, id, { statuses, people })
-    if (silent) listWrap.scrollTop = prevListScroll
-    else if (!more) listWrap.scrollTop = 0
+    if (rowsChanged) {
+      renderList(rows, id, { statuses, people })
+      if (isSilentPass) listWrap.scrollTop = prevListScroll
+      else if (!more) listWrap.scrollTop = 0
+    }
     const rolloverNotice = formatRollovers(data.rollovers)
     const notice = [statusMessage, rolloverNotice].filter(Boolean).join(" ")
-    if (!silent || notice) el("status").textContent = notice
+    if (!isSilentPass || notice) setStatus(notice)
     if (!more) {
+      const hasPrefetched = Boolean(id && data.firstTicket?.id === id)
       if (pendingTicketId) {
         const targetId = pendingTicketId
         pendingTicketId = ""
-        await select(targetId, true)
-        if (notice && !el("status").textContent) el("status").textContent = notice
+        await select(targetId, true, { prefetched: hasPrefetched })
+        if (notice && !el("status").textContent) setStatus(notice)
+      } else if (revalidating) {
+        if (rowsChanged && id && id !== selected) {
+          await select(id, show && keep, { silent: true, prefetched: hasPrefetched })
+        } else if (orgChanged && id && id === selected && currentTicket?.id === id) {
+          renderDetail(currentTicket, detailContext({ preserveState: true }))
+          hydrateAttachmentImages()
+        }
       } else if (silent) {
         const needsBrief = Boolean(id && (refreshDetail || data.rollovers?.length))
         if (needsBrief && id === myTicketId && ticketMutation === myMutation) {
           await select(id, show, { silent: true, clearCommentDraft, clearTagDraft })
-          if (notice && !el("status").textContent) el("status").textContent = notice
+          if (notice && !el("status").textContent) setStatus(notice)
         } else if (!id) {
           currentTicket = null
           renderDetail(null)
         } else if (orgChanged && id === selected && currentTicket?.id === id) {
-          // Re-sync dropdown options (e.g., after statuses/people/cycles/folders changed) in place without flashing
           renderDetail(currentTicket, detailContext({ preserveState: true }))
           hydrateAttachmentImages()
         }
       } else {
-        await select(id, show && keep)
-        if (notice && !el("status").textContent) el("status").textContent = notice
+        await select(id, show && keep, { prefetched: hasPrefetched || fromCache })
+        if (notice && !el("status").textContent) setStatus(notice)
       }
     }
+  }
+
+  if (servedFromCache) {
+    await applyListData(cachedList.data, { fromCache: true })
+    if (version !== listing) return
+  } else {
+    if (!silent) {
+      setStatus(refresh ? "Refreshing tickets…" : "", { loading: refresh })
+      el("refresh").classList.add("is-loading")
+      el("refresh").disabled = true
+    }
+    if (more) {
+      el("more").disabled = true
+      el("more").replaceChildren(inlineLoading("Loading more tickets…"))
+    }
+    if (!more && !silent && (navigate || !digest)) {
+      const initialBoot = !digest
+      renderListLoading(refresh ? "Refreshing queue…" : "Hauling tickets…")
+      renderDetailLoading(initialBoot ? "Hauling tickets…" : "Loading tickets…", {
+        showWordmark: initialBoot,
+      })
+    }
+  }
+
+  try {
+    const data = await api("list", {
+      query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter, tags: selectedTags, tagMode,
+      offset: more ? rows.length : 0,
+      digest: more ? digest : undefined, refresh,
+    })
+    if (version !== listing) return
+    await applyListData(data, { revalidating: servedFromCache })
   } catch (error) {
     if (version !== listing) return
     if (!more && !silent && error.message === "400") {
@@ -760,7 +868,6 @@ async function load({
     }
     problem(error)
   } finally {
-    if (listLoadingTimer) clearTimeout(listLoadingTimer)
     if (version === listing && !silent) {
       el("refresh").classList.remove("is-loading")
       el("refresh").disabled = false
@@ -779,7 +886,7 @@ function toggleTagFilter(tagName) {
   else selectedTags = [...selectedTags, tagName]
   loadedQuery = undefined
   document.body.dataset.detail = "false"
-  void load()
+  void load({ navigate: true })
 }
 
 function setTicketDescMode(mode) {
@@ -1081,7 +1188,7 @@ el("sidebar").onclick = event => {
   if (!button) return
   lane = button.dataset.lane
   loadedQuery = undefined
-  void load()
+  void load({ navigate: true })
 }
 
 el("people-nav").onclick = event => {
@@ -1091,7 +1198,7 @@ el("people-nav").onclick = event => {
   assigneeFilter = assigneeFilter.toLowerCase() === target.toLowerCase() ? "" : target
   loadedQuery = undefined
   document.body.dataset.detail = "false"
-  void load()
+  void load({ navigate: true })
 }
 
 el("cycles-nav").onclick = event => {
@@ -1100,7 +1207,7 @@ el("cycles-nav").onclick = event => {
   cycleId = cycleId === button.dataset.cycle ? "" : button.dataset.cycle
   loadedQuery = undefined
   document.body.dataset.detail = "false"
-  void load()
+  void load({ navigate: true })
 }
 
 el("folders-nav").onclick = event => {
@@ -1109,7 +1216,7 @@ el("folders-nav").onclick = event => {
   folderId = folderId === button.dataset.folder ? "" : button.dataset.folder
   loadedQuery = undefined
   document.body.dataset.detail = "false"
-  void load()
+  void load({ navigate: true })
 }
 
 el("tags-nav").onclick = event => {
@@ -1123,7 +1230,7 @@ el("clusters-nav").onclick = event => {
   clusterId = clusterId === button.dataset.cluster ? "" : button.dataset.cluster
   loadedQuery = undefined
   document.body.dataset.detail = "false"
-  void load()
+  void load({ navigate: true })
 }
 
 el("context-bar").onclick = async event => {
@@ -1186,25 +1293,25 @@ el("context-bar").onclick = async event => {
 el("filter-bar").onclick = event => {
   if (event.target.closest("[data-clear-assignee]")) {
     assigneeFilter = ""
-    return void load()
+    return void load({ navigate: true })
   }
   if (event.target.closest("[data-clear-cycle]")) {
     cycleId = ""
-    return void load()
+    return void load({ navigate: true })
   }
   if (event.target.closest("[data-clear-folder]")) {
     folderId = ""
-    return void load()
+    return void load({ navigate: true })
   }
   if (event.target.closest("[data-clear-cluster]")) {
     clusterId = ""
-    return void load()
+    return void load({ navigate: true })
   }
   const tagBtn = event.target.closest("[data-filter-tag]")
   if (tagBtn) return toggleTagFilter(tagBtn.dataset.filterTag)
   if (event.target.closest("[data-toggle-tag-mode]")) {
     tagMode = tagMode === "all" ? "any" : "all"
-    return void load()
+    return void load({ navigate: true })
   }
   if (event.target.closest("[data-clear-filters]")) {
     cycleId = ""
@@ -1213,7 +1320,7 @@ el("filter-bar").onclick = event => {
     assigneeFilter = ""
     selectedTags = []
     tagMode = "all"
-    void load()
+    void load({ navigate: true })
   }
 }
 

@@ -127,17 +127,18 @@ const published = "snapshot=(SELECT digest FROM current_snapshot WHERE singleton
 
 async function brief(db, { id, digest }, links) {
   if (typeof id !== "string" || !/^AQU-[1-9]\d{0,9}$/.test(id)) return reply(400)
-  const row = await db.prepare(
-    "SELECT digest,(SELECT payload FROM tickets WHERE snapshot=digest AND number=?) AS payload " +
-    "FROM current_snapshot WHERE singleton=1"
-  ).bind(Number(id.slice(4))).first()
+  const [row, localRecord, org] = await Promise.all([
+    db.prepare(
+      "SELECT digest,(SELECT payload FROM tickets WHERE snapshot=digest AND number=?) AS payload " +
+      "FROM current_snapshot WHERE singleton=1"
+    ).bind(Number(id.slice(4))).first(),
+    getLocalTicket(db, id),
+    loadOrgState(db),
+  ])
   if (!row) return reply(503)
   if (row.digest !== digest) return reply(409)
-  const record = (await getLocalTicket(db, id)) ?? (row.payload ? JSON.parse(row.payload) : null)
+  const record = localRecord ?? (row.payload ? JSON.parse(row.payload) : null)
   if (!record) return reply(400)
-  await rolloverExpiredCycles(db)
-  await ensureClustersFresh(db)
-  const org = await loadOrgState(db)
   return reply(200, {
     ...enrichTicket(record, org),
     decisions: links[id] ?? [],
@@ -147,7 +148,7 @@ async function brief(db, { id, digest }, links) {
 async function list(db, {
   query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
   tags = [], tagMode = "all", offset = 0, digest,
-}, { keepSignedIn = false, token = "" } = {}) {
+}, { keepSignedIn = false, token = "" } = {}, links = {}) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !digest)) return reply(400)
   const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
@@ -172,17 +173,18 @@ async function list(db, {
   } else {
     lookup = db.prepare(index + " ORDER BY number DESC")
   }
-  const [meta, hits] = await db.batch([db.prepare(current), lookup])
+  const [[meta, hits], localHits, rolled, clustersUpdated, initialOrg] = await Promise.all([
+    db.batch([db.prepare(current), lookup]),
+    query.trim() ? searchLocalIndexRows(db, query) : localIndexRows(db),
+    rolloverExpiredCycles(db),
+    ensureClustersFresh(db),
+    loadOrgState(db),
+  ])
   const snapshot = meta.results[0]
   if (!snapshot) return reply(503)
   if (digest && digest !== snapshot.digest) return reply(409)
-  const localHits = query.trim()
-    ? await searchLocalIndexRows(db, query)
-    : await localIndexRows(db)
   const combined = mergeIndexRows(hits.results, localHits)
-  const rolled = await rolloverExpiredCycles(db)
-  await ensureClustersFresh(db)
-  const org = await loadOrgState(db)
+  const org = (rolled.moved || clustersUpdated) ? await loadOrgState(db) : initialOrg
   let page, items
   try {
     ({ items, ...page } = filterAndPage(combined, org, {
@@ -194,9 +196,9 @@ async function list(db, {
   }
   const linearNumbers = items.filter(i => i.source !== "leisure").map(i => i.number)
   const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
-  const linearByNumber = new Map()
-  if (linearNumbers.length) {
-    const result = await db.prepare(`
+  const firstItem = offset === 0 ? items[0] ?? null : null
+  const [linearRes, localByUuid, firstRaw] = await Promise.all([
+    linearNumbers.length ? db.prepare(`
       SELECT 'AQU-'||number AS id, uuid, status, json_extract(payload,'$.title') AS title,
         json_extract(payload,'$.archivedAt') AS archivedAt,
         json_extract(payload,'$.updatedAt') AS updatedAt,
@@ -204,21 +206,38 @@ async function list(db, {
         json_extract(payload,'$.labels') AS labels
       FROM tickets WHERE snapshot=? AND ${published}
         AND number IN (SELECT value FROM json_each(?)) ORDER BY number DESC
-    `).bind(snapshot.digest, JSON.stringify(linearNumbers)).all()
-    if (result.results.length !== linearNumbers.length) return reply(409)
-    for (const row of result.results) {
+    `).bind(snapshot.digest, JSON.stringify(linearNumbers)).all() : Promise.resolve(null),
+    fetchLocalSummariesByUuids(db, localUuids),
+    !firstItem ? Promise.resolve(null)
+      : firstItem.source === "leisure"
+        ? getLocalTicket(db, "AQU-" + firstItem.number)
+        : db.prepare("SELECT payload FROM tickets WHERE snapshot=? AND number=?")
+          .bind(snapshot.digest, firstItem.number).first(),
+  ])
+  const firstRecord = !firstItem ? null
+    : firstItem.source === "leisure"
+      ? firstRaw
+      : (firstRaw?.payload ? JSON.parse(firstRaw.payload) : null)
+  const linearByNumber = new Map()
+  if (linearRes) {
+    if (linearRes.results.length !== linearNumbers.length) return reply(409)
+    for (const row of linearRes.results) {
       linearByNumber.set(Number(row.id.slice(4)), { ...row, labels: parseLabels(row.labels) })
     }
   }
-  const localByUuid = await fetchLocalSummariesByUuids(db, localUuids)
   const rows = items.map(item => {
     const raw = item.source === "leisure"
       ? localByUuid.get(item.uuid)
       : linearByNumber.get(item.number)
     return raw ? summarizeRow(raw, org) : null
   }).filter(Boolean)
+  const firstTicket = firstRecord ? {
+    ...enrichTicket(firstRecord, org),
+    decisions: links[firstRecord.id] ?? [],
+  } : null
   return reply(200, {
     ...page, rows, snapshot, account: true, editable: true,
+    ...(firstTicket ? { firstTicket } : {}),
     ...(keepSignedIn ? { keepSignedIn: true } : {}),
     ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
   }, keepSignedIn && token ? cookie(token, true) : {})
@@ -320,7 +339,7 @@ export async function dashboard(request, env, links = {}) {
       }
     }
     return pathname === "/list"
-      ? await list(env.DB, data, { keepSignedIn, token })
+      ? await list(env.DB, data, { keepSignedIn, token }, links)
       : await brief(env.DB, data, links)
   } catch (err) {
     console.error(JSON.stringify({
