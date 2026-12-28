@@ -60,16 +60,243 @@ function el(tag, className = "", value) {
   return node
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg"
+let donketClipSeq = 0
+
+function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v != null) node.setAttribute(k, String(v))
+  }
+  if (children.length) node.append(...children)
+  return node
+}
+
 function icon(path, className = "") {
-  const ns = "http://www.w3.org/2000/svg"
-  const svg = document.createElementNS(ns, "svg")
-  svg.setAttribute("viewBox", "0 0 20 20")
-  svg.setAttribute("aria-hidden", "true")
-  if (className) svg.setAttribute("class", className)
-  const stroke = document.createElementNS(ns, "path")
-  stroke.setAttribute("d", path)
-  svg.append(stroke)
+  const svg = svgEl("svg", { viewBox: "0 0 20 20", "aria-hidden": "true", class: className || null })
+  svg.append(svgEl("path", { d: path }))
   return svg
+}
+
+export function donketMascotSvg({ animated = false } = {}) {
+  const headChildren = [
+    svgEl("g", { class: "donket-ear-l" },
+      svgEl("path", {
+        d: "M47 46 C40 34 36 20 38 14 C40 10 46 16 52 29 C54 35 55 41 54 46 Z",
+        fill: "#324258", stroke: "#23334C", "stroke-width": "2.5", "stroke-linejoin": "round",
+      }),
+      svgEl("path", { d: "M47 41 C43 32 41 23 42 19 C44 21 47 28 50 38 Z", fill: "#ECEAE8" }),
+    ),
+    svgEl("g", { class: "donket-ear-r" },
+      svgEl("path", {
+        d: "M58 44 C61 30 68 15 74 11 C78 9 79 18 75 31 C72 39 67 45 64 49 Z",
+        fill: "#324258", stroke: "#23334C", "stroke-width": "2.5", "stroke-linejoin": "round",
+      }),
+      svgEl("path", { d: "M62 42 C64 32 69 22 73 18 C74 22 72 31 67 40 Z", fill: "#ECEAE8" }),
+    ),
+    svgEl("path", {
+      d: "M44 96 C45 86 46 78 44 74 C36 70 32 63 34 55 C36 47 43 42 52 41 C61 40 69 47 71 58 C73 68 71 84 72 95 C64 98 52 98 44 96 Z",
+      fill: "#324258", stroke: "#23334C", "stroke-width": "2.4", "stroke-linejoin": "round",
+    }),
+    svgEl("path", {
+      d: "M46 43 L40 39 L44 45 L38 45 L44 49",
+      fill: "#23334C", stroke: "#23334C", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round",
+    }),
+    svgEl("g", { class: "donket-eye" },
+      svgEl("ellipse", { cx: "53.5", cy: "61.5", rx: "5.2", ry: "6.4", fill: "#FFFFFF" }),
+      svgEl("ellipse", { cx: "54.8", cy: "61.8", rx: "3.1", ry: "4.2", fill: "#23334C" }),
+      svgEl("circle", { cx: "53.5", cy: "59.8", r: "1.2", fill: "#FFFFFF" }),
+    ),
+    svgEl("path", {
+      d: "M27 72 C24 65 29 58 37 59 C44 60 49 67 48 75 C47 83 39 87 32 84 C27 82 28 76 27 72 Z",
+      fill: "#ECEAE8",
+    }),
+    svgEl("ellipse", { cx: "32", cy: "70.5", rx: "1.4", ry: "2.2", transform: "rotate(14 32 70.5)", fill: "#23334C" }),
+    svgEl("ellipse", { cx: "37.2", cy: "71.2", rx: "1.4", ry: "2.2", transform: "rotate(14 37.2 71.2)", fill: "#23334C" }),
+    svgEl("path", {
+      class: "donket-smile",
+      d: "M35 80 C39.5 80.5 43.5 78.2 45.2 74.5",
+      stroke: "#23334C", "stroke-width": "2.3", "stroke-linecap": "round",
+    }),
+  ]
+
+  const children = []
+  if (animated) {
+    const clipId = `donket-mouth-${++donketClipSeq}`
+    children.push(svgEl("defs", {},
+      svgEl("clipPath", { id: clipId },
+        svgEl("rect", { x: "-86", y: "-24", width: "86", height: "52" }),
+      ),
+    ))
+    headChildren.push(
+      svgEl("g", { class: "donket-mouth" },
+        svgEl("path", {
+          d: "M30.5 79.4 C35 78.8 40 77.6 43.5 75.5 C43.1 81.4 38.8 84.4 33.8 83.6 C31.4 83.1 30.1 81.4 30.5 79.4 Z",
+          fill: "#1C293D", stroke: "#23334C", "stroke-width": "1.6", "stroke-linejoin": "round",
+        }),
+        svgEl("ellipse", { cx: "36.6", cy: "82.1", rx: "3.6", ry: "1.6", fill: "#D97A7A", opacity: "0.85" }),
+      ),
+      svgEl("g", { transform: "translate(31.5, 80.5) rotate(-17)", "clip-path": `url(#${clipId})` },
+        svgEl("g", { class: "donket-spit-ticket" },
+          svgEl("path", {
+            d: "M-36 -9.8 C-36 -11.4 -34.7 -12.6 -33.2 -12.6 L-3.2 -12.6 C-1.7 -12.6 -0.4 -11.4 -0.4 -9.8 L-0.4 -3.4 A3.2 3.2 0 0 0 -0.4 3.4 L-0.4 9.8 C-0.4 11.4 -1.7 12.6 -3.2 12.6 L-33.2 12.6 C-34.7 12.6 -36 11.4 -36 9.8 L-36 3.4 A3.2 3.2 0 0 0 -36 -3.4 Z",
+            fill: "#FFFFFF", stroke: "#23334C", "stroke-width": "2.2", "stroke-linejoin": "round",
+          }),
+          svgEl("path", {
+            class: "donket-spit-check",
+            d: "M-24.2 0.2 L-19.6 4.8 L-11.8 -4.4",
+            stroke: "#2361C6", "stroke-width": "2.8", "stroke-linecap": "round", "stroke-linejoin": "round",
+          }),
+        ),
+      ),
+      svgEl("path", {
+        class: "donket-mouth",
+        d: "M30.5 79.4 C35 78.8 40 77.6 43.5 75.5",
+        stroke: "#23334C", "stroke-width": "2.2", "stroke-linecap": "round",
+      }),
+    )
+  }
+
+  const head = svgEl("g", { class: "donket-head" }, ...headChildren)
+
+  const ticketOutline = "M78 26 L104 26 A8 8 0 0 1 112 34 L112 51.5 A4.5 4.5 0 0 0 112 60.5 L112 91 A8 8 0 0 1 104 99 L78 99 A8 8 0 0 1 70 91 L70 60.5 A4.5 4.5 0 0 0 70 51.5 L70 34 A8 8 0 0 1 78 26 Z"
+  const aquillaTicket = svgEl("g", { class: "donket-aq-ticket" },
+    svgEl("path", { class: "donket-ticket-halo", d: ticketOutline, "stroke-width": "6.5", "stroke-linejoin": "round" }),
+    svgEl("path", {
+      d: "M78 26 L104 26 A8 8 0 0 1 112 34 L112 51.5 A4.5 4.5 0 0 0 107.5 56 L74.5 56 A4.5 4.5 0 0 0 70 51.5 L70 34 A8 8 0 0 1 78 26 Z",
+      fill: "#FFFFFF",
+    }),
+    svgEl("path", {
+      d: "M74.5 56 L107.5 56 A4.5 4.5 0 0 0 112 60.5 L112 91 A8 8 0 0 1 104 99 L78 99 A8 8 0 0 1 70 91 L70 60.5 A4.5 4.5 0 0 0 74.5 56 Z",
+      fill: "#2361C6",
+    }),
+    svgEl("path", { d: ticketOutline, stroke: "#23334C", "stroke-width": "2.6", "stroke-linejoin": "round" }),
+    svgEl("line", {
+      x1: "77", y1: "56", x2: "105", y2: "56",
+      stroke: "#FFFFFF", "stroke-width": "1.6", "stroke-dasharray": "2.4 2.8", "stroke-linecap": "round", opacity: "0.85",
+    }),
+    svgEl("circle", { cx: "79.5", cy: "37.5", r: "3", fill: "#2361C6" }),
+    svgEl("rect", { x: "85.5", y: "35.8", width: "18.5", height: "3.2", rx: "1.6", fill: "#23334C", opacity: "0.72" }),
+    svgEl("rect", { x: "76.5", y: "44.8", width: "23", height: "3", rx: "1.5", fill: "#CBD5E1" }),
+    svgEl("g", { transform: "translate(74.2, 60.8) scale(0.34)" },
+      svgEl("path", { d: "M47 14 L56 14 L86 84 L77 84 L51.5 25 L41 51 L34 46.5 Z", fill: "#FFFFFF" }),
+      svgEl("path", { d: "M26 66 L33.5 70 L27 84 L18 84 Z", fill: "#FFFFFF" }),
+      svgEl("path", { d: "M11 30 C16 41 30 46 39 55 C45.5 62 47 71 46.5 84 C43.5 74 36.5 69 27.5 64 C16 57 9 46 11 30 Z", fill: "#FFFFFF" }),
+      svgEl("path", { d: "M19 45 Q32 56 44 72", stroke: "#2361C6", "stroke-width": "2.8", "stroke-linecap": "round" }),
+      svgEl("line", { x1: "50.5", y1: "67", x2: "50.5", y2: "75", stroke: "#FFFFFF", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svgEl("line", { x1: "55.2", y1: "61.5", x2: "55.2", y2: "80", stroke: "#FFFFFF", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svgEl("line", { x1: "59.9", y1: "55.5", x2: "59.9", y2: "84", stroke: "#FFFFFF", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svgEl("line", { x1: "64.6", y1: "61.5", x2: "64.6", y2: "80", stroke: "#FFFFFF", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svgEl("line", { x1: "69.3", y1: "67", x2: "69.3", y2: "75", stroke: "#FFFFFF", "stroke-width": "3.2", "stroke-linecap": "round" }),
+    ),
+  )
+
+  children.push(head, aquillaTicket)
+
+  return svgEl("svg", {
+    class: animated ? "donket-mascot is-animated" : "donket-mascot",
+    viewBox: animated ? "-40 8 164 106" : "22 8 98 96",
+    fill: "none",
+    "aria-hidden": "true",
+  }, ...children)
+}
+
+export function donketQueueSvg() {
+  const card = (x, cls, fillCls, content) => {
+    const d = `M${x} 32 C${x} 29.8 ${x + 1.8} 28 ${x + 4} 28 L${x + 36} 28 C${x + 38.2} 28 ${x + 40} 29.8 ${x + 40} 32 L${x + 40} 41 A4.2 4.2 0 0 0 ${x + 40} 49.4 L${x + 40} 58 C${x + 40} 60.2 ${x + 38.2} 62 ${x + 36} 62 L${x + 4} 62 C${x + 1.8} 62 ${x} 60.2 ${x} 58 L${x} 49.4 A4.2 4.2 0 0 0 ${x} 41 Z`
+    return svgEl("g", { class: cls },
+      svgEl("path", { class: "donket-q-ticket", d }),
+      svgEl("path", { class: fillCls, d, fill: "#2361C6" }),
+      ...content,
+    )
+  }
+
+  return svgEl("svg", {
+    class: "donket-queue-svg",
+    viewBox: "0 16 192 68",
+    fill: "none",
+    "aria-hidden": "true",
+  },
+  svgEl("ellipse", { class: "donket-trot-sh-1", cx: "36", cy: "76", rx: "16", ry: "3.2", fill: "#2361C6" }),
+  svgEl("ellipse", { class: "donket-trot-sh-2", cx: "96", cy: "76", rx: "16", ry: "3.2", fill: "#2361C6" }),
+  svgEl("ellipse", { class: "donket-trot-sh-3", cx: "156", cy: "76", rx: "16", ry: "3.2", fill: "#2361C6" }),
+  card(16, "donket-trot-1", "donket-trot-fill-1", [
+    svgEl("path", { class: "donket-q-symbol", d: "M31.5 42.5 L41 42.5 M30.5 47.8 L40 47.8 M34 39 L32.2 51.2 M38.8 39 L37 51.2" }),
+    svgEl("path", { class: "donket-trot-fill-1", d: "M31.5 42.5 L41 42.5 M30.5 47.8 L40 47.8 M34 39 L32.2 51.2 M38.8 39 L37 51.2", stroke: "#FFFFFF", "stroke-width": "2.2", "stroke-linecap": "round" }),
+  ]),
+  card(76, "donket-trot-2", "donket-trot-fill-2", [
+    svgEl("rect", { class: "donket-q-line", x: "86", y: "40.5", width: "20", height: "3", rx: "1.5" }),
+    svgEl("rect", { class: "donket-q-line", x: "86", y: "47", width: "14", height: "3", rx: "1.5" }),
+    svgEl("rect", { class: "donket-trot-fill-2", x: "86", y: "40.5", width: "20", height: "3", rx: "1.5", fill: "#FFFFFF" }),
+    svgEl("rect", { class: "donket-trot-fill-2", x: "86", y: "47", width: "14", height: "3", rx: "1.5", fill: "#FFFFFF", opacity: "0.85" }),
+  ]),
+  card(136, "donket-trot-3", "donket-trot-fill-3", [
+    svgEl("path", { class: "donket-q-check", d: "M149.5 45.2 L154 49.8 L163 40.5" }),
+    svgEl("path", { class: "donket-trot-fill-3", d: "M149.5 45.2 L154 49.8 L163 40.5", stroke: "#FFFFFF", "stroke-width": "2.8", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+  ]),
+  )
+}
+
+export function donketSpinnerSvg(className = "") {
+  const cls = className ? `donket-spinner ${className}` : "donket-spinner"
+  return svgEl("svg", {
+    class: cls,
+    viewBox: "20 8 56 76",
+    fill: "none",
+    "aria-hidden": "true",
+  },
+  svgEl("g", { class: "donket-mini-ear-l" },
+    svgEl("path", {
+      d: "M36 37 C31 27 29 17 32 13 C35 10 40 16 43 27 L44 35 Z",
+      fill: "#324258", stroke: "#23334C", "stroke-width": "2.4", "stroke-linejoin": "round",
+    }),
+    svgEl("path", { d: "M37 32 C34 25 33 19 34.5 17 C36 18.5 38 24 40 30 Z", fill: "#ECEAE8" }),
+  ),
+  svgEl("g", { class: "donket-mini-ear-r" },
+    svgEl("path", {
+      d: "M60 37 C65 27 67 17 64 13 C61 10 56 16 53 27 L52 35 Z",
+      fill: "#324258", stroke: "#23334C", "stroke-width": "2.4", "stroke-linejoin": "round",
+    }),
+    svgEl("path", { d: "M59 32 C62 25 63 19 61.5 17 C60 18.5 58 24 56 30 Z", fill: "#ECEAE8" }),
+  ),
+  svgEl("circle", { class: "donket-ring-track", cx: "48", cy: "58", r: "22", "stroke-width": "6" }),
+  svgEl("g", { class: "donket-spinner-rot" },
+    svgEl("circle", {
+      class: "donket-spinner-arc", cx: "48", cy: "58", r: "22",
+      stroke: "#2361C6", "stroke-width": "6", "stroke-linecap": "round",
+    }),
+  ),
+  )
+}
+
+export function inlineLoading(label) {
+  const wrap = el("span", "donket-inline-loading")
+  wrap.append(donketSpinnerSvg("donket-spinner-sm"), el("span", "", label))
+  return wrap
+}
+
+export function renderDetailLoading(label = "Loading ticket…", { showWordmark = false } = {}) {
+  const detail = document.getElementById("detail")
+  if (!detail) return
+  const box = el("div", "donket-loader donket-loader-detail")
+  box.setAttribute("role", "status")
+  box.append(donketMascotSvg({ animated: true }))
+  if (showWordmark) {
+    const word = el("div", "donket-loader-brand")
+    word.append(el("span", "brand-don", "DON"), el("span", "brand-ket", "KET"))
+    box.append(word)
+  }
+  box.append(el("p", "donket-loader-caption", label))
+  detail.replaceChildren(box)
+}
+
+export function renderListLoading(label = "Hauling tickets…") {
+  const list = document.getElementById("list")
+  if (!list) return
+  const box = el("div", "donket-loader donket-loader-list")
+  box.setAttribute("role", "status")
+  box.append(donketQueueSvg(), el("p", "donket-loader-caption", label))
+  list.replaceChildren(box)
 }
 
 function folderIcon(color) {
@@ -1127,7 +1354,7 @@ export function renderList(rows, selected, { statuses = [], people = [] } = {}) 
     if (row.id === selected) button.setAttribute("aria-current", "true")
     const header = el("span", "row")
     header.append(marker(row.status, statuses), el("span", "number", row.id))
-    if (row.source === "leisure") header.append(el("span", "local-badge", "Leisure"))
+    if (row.source === "leisure") header.append(el("span", "local-badge", "Donket"))
     if (row.archivedAt) header.append(el("span", "archived", "Archived"))
     header.append(date(row.updatedAt, true))
     const info = el("span", "row meta")
@@ -1673,7 +1900,7 @@ export function renderDetail(ticket, context = {}) {
   if (!ticket) {
     const welcome = el("div", "welcome")
     welcome.append(
-      icon("M2 12h16M5 15h10M8 18h4M5 12a5 5 0 0 1 10 0M10 2v2M2 5l2 2m14-2-2 2"),
+      donketMascotSvg({ animated: false }),
       el("h2", "", "Explore tickets"),
       el("p", "", "Select a ticket to read its details, comments and history."),
     )
@@ -1686,7 +1913,7 @@ export function renderDetail(ticket, context = {}) {
   const isLocal = ticket.source === "leisure"
   const header = el("div", "row byline")
   header.append(el("span", "number", ticket.id))
-  if (isLocal) header.append(el("span", "local-badge", "Leisure"))
+  if (isLocal) header.append(el("span", "local-badge", "Donket"))
   if (ticket.archivedAt) header.append(el("span", "archived", "Archived"))
   if (context.editable) {
     const actions = el("div", "byline-actions")

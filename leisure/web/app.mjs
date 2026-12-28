@@ -1,9 +1,10 @@
 import { site } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 import {
-  DEFAULT_STATUSES, findPerson, formatFileSize, priorityValue, renderAvatarPreview, renderClusters,
-  renderContextBar, renderCycles, renderDetail, renderFilterBar, renderFolders, renderLanes,
-  renderList, renderManagePanel, renderPendingAttachments, renderPeople, renderSwatches, renderTags,
+  DEFAULT_STATUSES, findPerson, formatFileSize, inlineLoading, priorityValue, renderAvatarPreview,
+  renderClusters, renderContextBar, renderCycles, renderDetail, renderDetailLoading, renderFilterBar,
+  renderFolders, renderLanes, renderList, renderListLoading, renderManagePanel,
+  renderPendingAttachments, renderPeople, renderSwatches, renderTags,
 } from "./views.mjs"
 
 const el = id => document.getElementById(id)
@@ -410,10 +411,24 @@ function setPasswordVisible(visible) {
   toggle.title = label
 }
 
-function signIn(message = "") {
+function setStatus(text = "", { loading = false } = {}) {
+  const box = el("status")
+  if (!text) box.replaceChildren()
+  else if (loading) box.replaceChildren(inlineLoading(text))
+  else box.textContent = text
+}
+
+function setMessage(text = "", { loading = false } = {}) {
+  const box = el("message")
+  if (!text) box.replaceChildren()
+  else if (loading) box.replaceChildren(inlineLoading(text))
+  else box.textContent = text
+}
+
+function signIn(message = "", { loading = false } = {}) {
   clear()
   setPasswordVisible(false)
-  el("message").textContent = message
+  setMessage(message, { loading })
   if (!dialog.open) dialog.showModal()
 }
 
@@ -449,11 +464,15 @@ function clear() {
   selectedTags = []
   tagMode = "all"
   search.value = ""
-  el("status").textContent = ""
+  setStatus("")
+  el("refresh").classList.remove("is-loading")
+  el("refresh").disabled = false
   el("freshness").removeAttribute("title")
   el("heading").textContent = lane
   el("count").textContent = el("freshness").textContent = ""
   el("more").hidden = true
+  el("more").disabled = false
+  el("more").textContent = "Show more tickets"
   el("account").textContent = "Sign in"
   for (const id of ORG_BUTTON_IDS) el(id).hidden = true
   resetRailSections()
@@ -483,7 +502,7 @@ function problem(error) {
   } else if (error.message === "403") {
     el("status").textContent = error.detail || "This session is read-only."
   } else {
-    if (hosted) return signIn("Leisure is unavailable. Try again in a moment.")
+    if (hosted) return signIn("Donket is unavailable. Try again in a moment.")
     clear()
     el("status").textContent = "Session unavailable. Run aq open again."
   }
@@ -565,7 +584,7 @@ async function select(id, open = true, {
   let loadingTimer = null
   if (!silent && !sameTicket) {
     loadingTimer = setTimeout(() => {
-      if (version === reading) el("detail").textContent = "Loading ticket…"
+      if (version === reading) renderDetailLoading("Loading ticket…")
     }, 150)
   }
   try {
@@ -605,7 +624,24 @@ async function load({
   const myTicketId = selected
   const myMutation = ticketMutation
   if (!more && !silent) reading++
-  if (!silent) el("status").textContent = refresh ? "Refreshing tickets…" : ""
+  if (!silent) {
+    setStatus(refresh ? "Refreshing tickets…" : "", { loading: refresh })
+    el("refresh").classList.add("is-loading")
+    el("refresh").disabled = true
+  }
+  if (more) {
+    el("more").disabled = true
+    el("more").replaceChildren(inlineLoading("Loading more tickets…"))
+  }
+  let listLoadingTimer = null
+  if (!more && !silent) {
+    const initialBoot = !digest
+    listLoadingTimer = setTimeout(() => {
+      if (version !== listing) return
+      if (!rows.length) renderListLoading(refresh ? "Refreshing queue…" : "Hauling tickets…")
+      if (initialBoot && !currentTicket) renderDetailLoading("Hauling tickets…", { showWordmark: true })
+    }, 150)
+  }
   try {
     const data = await api("list", {
       query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter, tags: selectedTags, tagMode,
@@ -723,6 +759,16 @@ async function load({
       el("count").textContent = "0"
     }
     problem(error)
+  } finally {
+    if (listLoadingTimer) clearTimeout(listLoadingTimer)
+    if (version === listing && !silent) {
+      el("refresh").classList.remove("is-loading")
+      el("refresh").disabled = false
+    }
+    if (more && version === listing) {
+      el("more").disabled = false
+      el("more").textContent = "Show more tickets"
+    }
   }
 }
 
@@ -990,16 +1036,22 @@ async function deletePersonById(id) {
 }
 
 async function recomputeClustersNow(includeArchived) {
+  setStatus("Recomputing clusters…", { loading: true })
   const payload = {
     action: "recompute",
     ...(typeof includeArchived === "boolean" ? { includeArchived } : {}),
   }
-  const res = await api("clusters", payload)
-  const count = res?.meta?.clusterCount ?? res?.clusters?.length ?? 0
-  await load({
-    silent: true, preserve: true, refreshDetail: true,
-    statusMessage: `Cluster analysis updated (${count} cluster${count === 1 ? "" : "s"}).`,
-  })
+  try {
+    const res = await api("clusters", payload)
+    const count = res?.meta?.clusterCount ?? res?.clusters?.length ?? 0
+    await load({
+      silent: true, preserve: true, refreshDetail: true,
+      statusMessage: `Cluster analysis updated (${count} cluster${count === 1 ? "" : "s"}).`,
+    })
+  } catch (err) {
+    setStatus("")
+    throw err
+  }
 }
 
 el("refresh").onclick = () => load({ refresh: true })
@@ -2149,13 +2201,13 @@ el("account").onclick = async () => {
     if (hosted) {
       pendingTicketId = ""
       syncTicketUrl("")
-      signIn("Signing out…")
+      signIn("Signing out…", { loading: true })
       el("submit").disabled = true
       try {
         await api("logout")
-        el("message").textContent = ""
+        setMessage("")
       } catch {
-        el("message").textContent = "Could not confirm sign-out. Clear this site's cookies."
+        setMessage("Could not confirm sign-out. Clear this site's cookies.")
       } finally {
         sessions?.postMessage("logout")
         el("submit").disabled = false
@@ -2182,8 +2234,8 @@ el("login").onsubmit = async event => {
   event.preventDefault()
   el("submit").disabled = el("cancel").disabled =
     el("password-toggle").disabled = el("keep-signed-in").disabled = true
-  el("message").textContent = hosted ? "Checking dev access…" :
-    "Checking access and downloading tickets…"
+  setMessage(hosted ? "Checking dev access…" :
+    "Checking access and downloading tickets…", { loading: true })
   try {
     const submit = api("login", {
       username: el("user").value,
@@ -2196,11 +2248,11 @@ el("login").onsubmit = async event => {
     dialog.close()
     await load()
   } catch (error) {
-    el("message").textContent = !hosted ?
-      "Could not load Leisure. Check your connection, sign-in and reader access." :
+    setMessage(!hosted ?
+      "Could not load Donket. Check your connection, sign-in and reader access." :
       error.message === "429" ? "Too many attempts. Wait a few minutes and try again." :
       error.message === "401" ? "Check your sign-in details and dev access." :
-      "Could not reach Leisure. Try again in a moment."
+      "Could not reach Donket. Try again in a moment.")
   } finally {
     el("submit").disabled = el("cancel").disabled =
       el("password-toggle").disabled = el("keep-signed-in").disabled = false

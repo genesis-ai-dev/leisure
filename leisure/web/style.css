@@ -50,10 +50,17 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .top, #workspace { display: grid; grid-template-columns: var(--columns) }
 .top { align-items: center; border-bottom: 1px solid var(--rule); padding-block: 13px }
 .brand {
-  color: var(--pine); padding-left: 21px; gap: 10px;
-  font: italic 600 28px/1 Georgia, serif; letter-spacing: -1.4px;
+  color: #23334C; padding-left: 21px; gap: 10px;
+  font: 700 22px/1 ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: 1.8px;
 }
-.brand svg { width: 34px; height: 34px; stroke: none }
+.brand-word { display: inline-flex; align-items: baseline }
+.brand-don { color: #23334C }
+.brand-ket { color: #2361C6 }
+.brand svg.donket-mascot { width: 39px; height: 38px; stroke: none }
+.donket-mascot, .donket-queue-svg, .donket-spinner { stroke: none }
+.donket-ticket-halo { stroke: var(--donket-cutout, #fffefa) }
+dialog.hosted { --donket-cutout: #ffffff }
 .search {
   margin: 0 14px; padding: 0 10px; height: 36px;
   background: white; border: 1px solid #d7deda; border-radius: 9px;
@@ -63,8 +70,12 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 #search::placeholder { color: var(--muted) }
 .sync { justify-content: end; padding: 0 22px 0 8px; color: var(--muted); font-size: 12px }
 #refresh { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px }
+#refresh .refresh-spinner { display: none; width: 20px; height: 22px }
+#refresh.is-loading .refresh-icon { display: none }
+#refresh.is-loading .refresh-spinner { display: block }
 .readonly { border-left: 1px solid var(--rule); padding-left: 16px; gap: 5px; white-space: nowrap }
 #status:not(:empty) {
+  display: flex; align-items: center; gap: 8px;
   background: #fbf2d9; color: #614617; padding: 8px 20px;
   font-size: 13px; overflow-wrap: anywhere; max-height: 24vh; overflow: auto;
 }
@@ -313,12 +324,147 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 #back { display: none }
 #detail { flex: 1; overflow-wrap: anywhere }
 .welcome {
-  display: grid; place-content: center; text-align: center;
+  display: grid; place-content: center; justify-items: center; text-align: center;
   min-height: 100%; padding: 24px; color: var(--muted);
 }
-.welcome svg { color: var(--pine); width: 50px; height: 50px; stroke-width: 1; margin: auto }
-.welcome h2 { font: 26px/1.25 Georgia, serif; color: var(--pine); margin: 18px 0 0 }
+.welcome svg.donket-mascot { width: 92px; height: 89px; margin: auto }
+.welcome h2 { font: 26px/1.25 Georgia, serif; color: #23334C; margin: 16px 0 0 }
 .welcome p { max-width: 30ch; margin: 8px auto }
+
+/* Donket loading animations */
+.donket-loader {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; text-align: center; padding: 28px 20px; color: var(--muted);
+}
+.donket-loader-detail { min-height: 100%; --donket-cutout: #fffefa }
+.donket-loader-detail .donket-mascot { width: 176px; height: 114px }
+.donket-loader-list { padding: 40px 18px }
+.donket-loader-caption { font-size: 13px; font-weight: 500; color: var(--muted); margin: 0 }
+.donket-loader-brand {
+  font: 700 13px/1 ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: 2px;
+}
+.donket-inline-loading { display: inline-flex; align-items: center; justify-content: center; gap: 7px }
+.donket-spinner { width: 18px; height: 20px; flex: none }
+.donket-spinner-sm { width: 16px; height: 18px }
+.donket-ring-track { stroke: rgba(35, 51, 76, 0.16) }
+.donket-queue-svg { width: 156px; height: 74px }
+.donket-q-ticket { fill: #FFFFFF; stroke: #23334C; stroke-width: 2.5 }
+.donket-q-line { fill: #CBD5E1 }
+.donket-q-symbol { stroke: #23334C; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round }
+.donket-q-check { stroke: #2361C6; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round }
+
+@keyframes donketEarLeft {
+  0%, 100% { transform: rotate(0deg) }
+  14% { transform: rotate(-10deg) }
+  28% { transform: rotate(3deg) }
+  56%, 78% { transform: rotate(0deg) }
+  66% { transform: rotate(-7deg) }
+}
+@keyframes donketEarRight {
+  0%, 100% { transform: rotate(0deg) }
+  18% { transform: rotate(10deg) }
+  34% { transform: rotate(-2deg) }
+  60%, 82% { transform: rotate(0deg) }
+  70% { transform: rotate(8deg) }
+}
+@keyframes donketHeadSpit {
+  0%, 78%, 100% { transform: translate(0px, 0px) rotate(0deg) }
+  12% { transform: translate(1.2px, -1.5px) rotate(2deg) }
+  28% { transform: translate(-1.6px, 1px) rotate(-2.2deg) }
+  58% { transform: translate(-1px, 0.4px) rotate(-1.2deg) }
+}
+@keyframes donketEyeBlink {
+  0%, 54%, 59%, 92%, 97%, 100% { transform: scaleY(1) }
+  56.5%, 94.5% { transform: scaleY(0.08) }
+}
+@keyframes donketMouthOpen {
+  0%, 6%, 84%, 100% { transform: scaleY(0.06); opacity: 0 }
+  15%, 74% { transform: scaleY(1); opacity: 1 }
+}
+@keyframes donketSmileHide {
+  0%, 6%, 84%, 100% { opacity: 1 }
+  14%, 76% { opacity: 0 }
+}
+@keyframes donketTicketSpit {
+  0%, 11% { transform: translateX(40px) translateY(0px) rotate(0deg); opacity: 0 }
+  15% { transform: translateX(35px) translateY(0px) rotate(0deg); opacity: 1 }
+  38% { transform: translateX(-11px) translateY(-0.5px) rotate(-2.5deg); opacity: 1 }
+  45% { transform: translateX(-8px) translateY(0.5px) rotate(1deg); opacity: 1 }
+  68% { transform: translateX(-8px) translateY(0px) rotate(0deg); opacity: 1 }
+  88% { transform: translateX(-34px) translateY(11px) rotate(-12deg); opacity: 0 }
+  100% { transform: translateX(40px) translateY(0px) rotate(0deg); opacity: 0 }
+}
+@keyframes donketSpitCheck {
+  0%, 40% { stroke-dashoffset: 30; opacity: 0 }
+  44% { opacity: 1 }
+  58%, 74% { stroke-dashoffset: 0; opacity: 1 }
+  86%, 100% { stroke-dashoffset: 30; opacity: 0 }
+}
+@keyframes donketTicketReact {
+  0%, 44%, 66%, 100% { transform: scale(1) }
+  54% { transform: scale(1.04) }
+}
+@keyframes donketTrotBounce {
+  0%, 68%, 100% { transform: translateY(0px) scale(1) rotate(0deg) }
+  28% { transform: translateY(-10px) scale(1.04) rotate(-3deg) }
+  52% { transform: translateY(1px) scale(0.97) rotate(1.5deg) }
+}
+@keyframes donketTrotFill {
+  0%, 15%, 78%, 100% { opacity: 0 }
+  32%, 62% { opacity: 1 }
+}
+@keyframes donketTrotShadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.25 }
+  28% { transform: scaleX(0.72); opacity: 0.1 }
+  52% { transform: scaleX(1.06); opacity: 0.28 }
+}
+@keyframes donketRingSpin {
+  0% { transform: rotate(0deg) }
+  100% { transform: rotate(360deg) }
+}
+@keyframes donketRingDash {
+  0% { stroke-dasharray: 14 140; stroke-dashoffset: 0 }
+  50% { stroke-dasharray: 76 140; stroke-dashoffset: -28 }
+  100% { stroke-dasharray: 14 140; stroke-dashoffset: -124 }
+}
+@keyframes donketMiniEarL {
+  0%, 100% { transform: rotate(0deg) }
+  50% { transform: rotate(-8deg) }
+}
+@keyframes donketMiniEarR {
+  0%, 100% { transform: rotate(0deg) }
+  50% { transform: rotate(8deg) }
+}
+
+.donket-mascot.is-animated .donket-head { transform-origin: 54px 88px; animation: donketHeadSpit 2.4s ease-in-out infinite }
+.donket-mascot.is-animated .donket-ear-l { transform-origin: 48px 46px; animation: donketEarLeft 2.4s ease-in-out infinite }
+.donket-mascot.is-animated .donket-ear-r { transform-origin: 64px 44px; animation: donketEarRight 2.4s ease-in-out infinite }
+.donket-mascot.is-animated .donket-eye { transform-origin: 53.5px 61.5px; animation: donketEyeBlink 3.6s ease-in-out infinite }
+.donket-mascot.is-animated .donket-smile { animation: donketSmileHide 2.4s ease-in-out infinite }
+.donket-mascot.is-animated .donket-mouth { transform-origin: 35px 79.5px; animation: donketMouthOpen 2.4s ease-in-out infinite }
+.donket-mascot.is-animated .donket-spit-ticket { transform-origin: -24px 0px; animation: donketTicketSpit 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite }
+.donket-mascot.is-animated .donket-spit-check { stroke-dasharray: 30; stroke-dashoffset: 30; animation: donketSpitCheck 2.4s ease-out infinite }
+.donket-mascot.is-animated .donket-aq-ticket { transform-origin: 91px 62px; animation: donketTicketReact 2.4s ease-out infinite }
+
+.donket-trot-1 { transform-origin: 36px 46px; animation: donketTrotBounce 1.5s cubic-bezier(0.34, 1.56, 0.64, 1) infinite 0s }
+.donket-trot-2 { transform-origin: 96px 46px; animation: donketTrotBounce 1.5s cubic-bezier(0.34, 1.56, 0.64, 1) infinite 0.24s }
+.donket-trot-3 { transform-origin: 156px 46px; animation: donketTrotBounce 1.5s cubic-bezier(0.34, 1.56, 0.64, 1) infinite 0.48s }
+.donket-trot-fill-1 { animation: donketTrotFill 1.5s ease-in-out infinite 0s }
+.donket-trot-fill-2 { animation: donketTrotFill 1.5s ease-in-out infinite 0.24s }
+.donket-trot-fill-3 { animation: donketTrotFill 1.5s ease-in-out infinite 0.48s }
+.donket-trot-sh-1 { transform-origin: 36px 76px; animation: donketTrotShadow 1.5s ease-in-out infinite 0s }
+.donket-trot-sh-2 { transform-origin: 96px 76px; animation: donketTrotShadow 1.5s ease-in-out infinite 0.24s }
+.donket-trot-sh-3 { transform-origin: 156px 76px; animation: donketTrotShadow 1.5s ease-in-out infinite 0.48s }
+
+.donket-spinner-rot { transform-origin: 48px 58px; animation: donketRingSpin 1.35s linear infinite }
+.donket-spinner-arc { animation: donketRingDash 1.35s ease-in-out infinite }
+.donket-mini-ear-l { transform-origin: 39px 35px; animation: donketMiniEarL 1.35s ease-in-out infinite }
+.donket-mini-ear-r { transform-origin: 57px 35px; animation: donketMiniEarR 1.35s ease-in-out infinite }
+
+@media (prefers-reduced-motion: reduce) {
+  .donket-mascot.is-animated *, .donket-queue-svg *, .donket-spinner * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important }
+}
 .paper { max-width: 880px; margin: auto; padding: clamp(22px, 3vw, 50px) clamp(22px, 3.5vw, 60px) 80px }
 .byline { font-size: 13px; flex-wrap: wrap }
 .byline a { gap: 3px }
@@ -834,8 +980,8 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
 @media (max-width: 800px) {
   :root { --columns: auto minmax(0, 1fr) }
   .top { padding: 9px 12px; gap: 8px }
-  .brand { padding: 0; font-size: 23px; gap: 7px }
-  .brand svg { width: 29px; height: 29px }
+  .brand { padding: 0; font-size: 18px; letter-spacing: 1.4px; gap: 7px }
+  .brand svg.donket-mascot { width: 32px; height: 31px }
   .search { grid-area: 2 / 1 / 3 / -1; margin: 0; height: 40px }
   #search, dialog input, dialog select { font-size: 16px }
   .search kbd, .team, .reader { display: none }

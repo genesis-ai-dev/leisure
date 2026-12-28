@@ -66,6 +66,9 @@ try {
     await expect(menu.locator(".prop-option-icon").first()).toBeVisible()
     await menu.getByRole("option", { name: optionText }).click()
   }
+  await expect(page.locator(".brand")).toContainText("DONKET")
+  await expect(page.locator(".brand svg.donket-mascot")).toBeVisible()
+  await expect(page).toHaveTitle("Leisure · Team tickets")
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
   await expect(detail.getByRole("link", { name: "Open in Linear" }))
     .toHaveAttribute("href", linearBase + "AQU-101")
@@ -274,7 +277,7 @@ try {
 
   await expect(page.locator("#status")).toContainText("Created AQU-102.")
   await expect(detail.locator(".byline .number")).toHaveText("AQU-102")
-  await expect(detail.locator(".byline .local-badge")).toHaveText("Leisure")
+  await expect(detail.locator(".byline .local-badge")).toHaveText("Donket")
   await expect(detail.getByRole("link", { name: "Open in Linear" })).toHaveCount(0)
   await expect(detail.getByRole("heading")).toHaveText("Ship native Leisure tickets")
   await expect(detail.locator(".description strong")).toHaveText("custom")
@@ -507,7 +510,7 @@ try {
     await dialog.getByRole("button", { name: "Show password" }).click()
     await expect(pwInput).toHaveAttribute("type", "text")
     await dialog.getByRole("button", { name: "Sign in" }).click()
-    await expect(dialog).toContainText("Could not load Leisure")
+    await expect(dialog).toContainText("Could not load Donket")
     await expect(pwInput).toHaveValue("")
     await expect(pwInput).toHaveAttribute("type", "password")
     granted = true
