@@ -316,7 +316,8 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 }
 .cluster-prop-pill:hover { filter: brightness(.97); color: var(--swatch-fg, #435551) }
 .similarity-score {
-  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto;
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+  margin-left: auto; white-space: nowrap; flex-shrink: 0;
 }
 .cluster-summary-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -706,11 +707,24 @@ dd code { color: var(--muted) }
 .description, details { border-top: 1px solid var(--rule) }
 .description { margin-top: 24px; padding: 26px 0 32px }
 details[open] { padding-bottom: 14px }
-summary { font-weight: 600; padding: 15px 0 }
-summary::marker { color: var(--muted); font-size: 11px }
+summary {
+  display: flex; align-items: center;
+  list-style: none; font-weight: 600; padding: 15px 0;
+}
+summary::-webkit-details-marker { display: none }
+summary::before {
+  content: "";
+  width: 0; height: 0; flex: none;
+  margin: 0 10px 0 4px;
+  border-style: solid;
+  border-width: 4px 0 4px 6px;
+  border-color: transparent transparent transparent var(--muted);
+  transition: transform .15s ease;
+}
+details[open] > summary::before { transform: rotate(90deg) }
 summary .total { margin-left: 8px; font-weight: 500 }
 .relation { display: inline-flex; align-items: baseline; gap: 10px; font-size: 13px }
-details .relation { display: flex; padding: 6px 0 }
+details .relation { display: flex; width: 100%; padding: 6px 0 }
 .entry { padding: 7px 0; font-size: 13px }
 .entry .prose { padding-top: 6px; font-size: 14px }
 .entry.row, .entry .row { flex-wrap: wrap }
