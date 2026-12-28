@@ -9,7 +9,7 @@ import { sample } from "./leisure-sample.mjs"
 import { explorer } from "../leisure/explorer.mjs"
 import { install, openLedger } from "../leisure/local.mjs"
 import { snapshot } from "../leisure/snapshot.mjs"
-import { decisionsBase, linearBase, project } from "../leisure/web/site.mjs"
+import { decisionsBase, project } from "../leisure/web/site.mjs"
 
 const dir = mkdtempSync(join(tmpdir(), "leisure-browser-"))
 process.env.LEISURE_DECISIONS_DIR = dir
@@ -70,8 +70,16 @@ try {
   await expect(page.locator(".brand svg.donket-mascot")).toBeVisible()
   await expect(page).toHaveTitle("Leisure · Team tickets")
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
-  await expect(detail.getByRole("link", { name: "Open in Linear" }))
-    .toHaveAttribute("href", linearBase + "AQU-101")
+  await expect(detail.getByRole("link", { name: "Open in Linear" })).toHaveCount(0)
+  await expect(page.locator("header.top")).not.toContainText("Linear mirror")
+  await expect(page.locator("#freshness")).toHaveCount(0)
+  await expect(detail.locator(".detail-sticky")).toHaveCSS("position", "sticky")
+  // Clickable browse arrows step through tickets in both directions
+  await expect(page.locator("#prev-ticket")).toBeDisabled()
+  await page.locator("#next-ticket").click()
+  await expect(detail.locator(".byline .number")).toHaveText("AQU-90")
+  await detail.locator("[data-step-ticket='-1']").click()
+  await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
   await expect(detail.getByRole("link", { name: /0021/ })).toBeVisible()
   await expect(detail.getByRole("link", { name: /0021/ })).toHaveAttribute(
     "href", decisionsBase + "0021-example.md",

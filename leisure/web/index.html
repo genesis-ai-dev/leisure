@@ -66,7 +66,6 @@
       <kbd>/</kbd>
     </label>
     <div class="sync">
-      <span id="freshness"></span>
       <button id="refresh" title="Refresh tickets" aria-label="Refresh tickets">
         <svg class="refresh-icon" viewBox="0 0 20 20" aria-hidden="true">
           <path d="M3 8a7 7 0 0 1 12-3l2 2m0-5v5h-5m5 5a7 7 0 0 1-12 3l-2-2m0 5v-5h5"/>
@@ -86,13 +85,6 @@
           </g>
         </svg>
       </button>
-      <span class="readonly">
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <rect x="4.5" y="9" width="11" height="8" rx="2"/>
-          <path d="M7 9V6a3 3 0 1 1 6 0v3"/>
-        </svg>
-        Linear mirror
-      </span>
     </div>
   </header>
   <div id="status" role="status" aria-live="polite"></div>
@@ -489,7 +481,14 @@
         <h1 id="heading">All tickets</h1>
         <span id="count"></span>
         <span class="list-head-right">
-          <span class="keys"><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
+          <span class="browse-nav" role="group" aria-label="Browse tickets">
+            <button id="prev-ticket" type="button" class="browse-btn" title="Previous ticket (↑)" aria-label="Previous ticket" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V5m0 0-4 4m4-4 4 4"/></svg>
+            </button>
+            <button id="next-ticket" type="button" class="browse-btn" title="Next ticket (↓)" aria-label="Next ticket" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 5v10m0 0-4-4m4 4 4-4"/></svg>
+            </button>
+          </span>
           <button id="new-ticket" class="new-ticket-btn" title="New ticket (C)" hidden>+ New ticket</button>
         </span>
       </div>

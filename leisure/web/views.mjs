@@ -1,4 +1,4 @@
-import { decisionsBase, project, linearBase } from "./site.mjs"
+import { decisionsBase, project } from "./site.mjs"
 import { renderMarkdown } from "./markdown.mjs"
 
 export const COLORS = ["pine", "teal", "amber", "indigo", "coral", "plum", "sage", "slate"]
@@ -1911,6 +1911,7 @@ export function renderDetail(ticket, context = {}) {
   const people = context.people ?? []
   const paper = el("div", "paper")
   const isLocal = ticket.source === "leisure"
+  const sticky = el("div", "detail-sticky")
   const header = el("div", "row byline")
   header.append(el("span", "number", ticket.id))
   if (isLocal) header.append(el("span", "local-badge", "Donket"))
@@ -1939,10 +1940,27 @@ export function renderDetail(ticket, context = {}) {
     }
     header.append(actions)
   }
-  if (!isLocal && ticketId.test(ticket.id)) {
-    header.append(external("Open in Linear", linearBase + ticket.id))
-  }
-  paper.append(header, el("h2", "", ticket.title), properties(ticket, context),
+  const nav = el("span", "browse-nav byline-nav")
+  nav.setAttribute("role", "group")
+  nav.setAttribute("aria-label", "Browse tickets")
+  const prevBtn = el("button", "browse-btn")
+  prevBtn.type = "button"
+  prevBtn.dataset.stepTicket = "-1"
+  prevBtn.title = "Previous ticket (↑)"
+  prevBtn.setAttribute("aria-label", "Previous ticket")
+  prevBtn.disabled = !context.canPrev
+  prevBtn.append(icon("M10 15V5m0 0-4 4m4-4 4 4"))
+  const nextBtn = el("button", "browse-btn")
+  nextBtn.type = "button"
+  nextBtn.dataset.stepTicket = "1"
+  nextBtn.title = "Next ticket (↓)"
+  nextBtn.setAttribute("aria-label", "Next ticket")
+  nextBtn.disabled = !context.canNext
+  nextBtn.append(icon("M10 5v10m0 0-4-4m4 4 4-4"))
+  nav.append(prevBtn, nextBtn)
+  header.append(nav)
+  sticky.append(header)
+  paper.append(el("h2", "", ticket.title), properties(ticket, context),
     prose("prose description", ticket.description, "No description."))
 
   function section(sectionKey, title, rows, render, defaultOpen = false) {
@@ -2002,7 +2020,7 @@ export function renderDetail(ticket, context = {}) {
     section("comments", "Comments", ticket.comments, c => discussion(c, people), true)
   }
   section("history", "Status history", ticket.stateHistory, entry => history(entry, statuses))
-  detail.replaceChildren(paper)
+  detail.replaceChildren(sticky, paper)
   if (snapshotState) {
     if (snapshotState.tagDraft) {
       const tagInput = detail.querySelector("[data-add-tag-form] input")

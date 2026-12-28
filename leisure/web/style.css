@@ -215,8 +215,15 @@ dialog.hosted { --donket-cutout: #ffffff }
 .inbox { background: white }
 .list-head { padding: 15px 18px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
 h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
-.list-head-right { display: inline-flex; align-items: center; gap: 10px; margin-left: auto }
-.keys { font-size: 11px; margin-left: 0 }
+.list-head-right { display: inline-flex; align-items: center; gap: 8px; margin-left: auto }
+.browse-nav { display: inline-flex; align-items: center; gap: 3px }
+.browse-btn {
+  display: inline-grid; place-items: center; width: 26px; height: 26px;
+  border-radius: 6px; border: 1px solid #d7deda; background: white; color: var(--ink);
+}
+.browse-btn svg { width: 14px; height: 14px; stroke-width: 2 }
+.browse-btn:disabled { opacity: .38; cursor: default }
+.browse-btn:enabled:hover { background: var(--wash); color: var(--pine); border-color: #b7c8c2 }
 .new-ticket-btn {
   padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 600;
   background: var(--pine); color: white; white-space: nowrap;
@@ -465,10 +472,21 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 @media (prefers-reduced-motion: reduce) {
   .donket-mascot.is-animated *, .donket-queue-svg *, .donket-spinner * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important }
 }
-.paper { max-width: 880px; margin: auto; padding: clamp(22px, 3vw, 50px) clamp(22px, 3.5vw, 60px) 80px }
+.detail-sticky {
+  position: sticky; top: 0; z-index: 15;
+  background: #fffefa; border-bottom: 1px solid var(--rule);
+}
+.detail-sticky .byline {
+  max-width: 880px; margin: auto;
+  padding: 13px clamp(22px, 3.5vw, 60px);
+  min-height: 55px;
+}
+.paper { max-width: 880px; margin: auto; padding: clamp(18px, 2.5vw, 32px) clamp(22px, 3.5vw, 60px) 80px }
 .byline { font-size: 13px; flex-wrap: wrap }
 .byline a { gap: 3px }
 .byline .number { font-size: 14px }
+.byline-nav { margin-left: auto }
+.byline-actions + .byline-nav { margin-left: 4px }
 h2 { margin: 15px 0 22px; font-size: clamp(22px, 2vw, 30px); line-height: 1.23; letter-spacing: -.75px }
 dl { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 13px; align-items: center }
 dt { color: var(--muted); padding-top: 0; font-size: 12.5px }
@@ -971,10 +989,9 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
 .hosted #submit { width: 100%; font-size: 15px; padding-block: 11px; margin-top: 6px }
 
 @media (max-width: 1000px) {
+  .detail-sticky .byline { padding-inline: 20px }
   .paper { padding-inline: 20px }
   .sync { padding-right: 10px; gap: 2px }
-  .readonly { padding-left: 8px }
-  .keys { display: none }
 }
 
 @media (max-width: 800px) {
@@ -1009,6 +1026,7 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
   body[data-detail=true] :is(.inbox, .rail) { display: none }
   body[data-detail=true] .reader { display: flex; flex: 1 }
   #back { display: flex; align-items: center; gap: 6px; padding: 13px 12px; color: var(--pine); border-bottom: 1px solid var(--rule) }
+  .detail-sticky .byline { padding: 11px 18px; min-height: 0 }
   .paper { padding: 16px 18px 50px }
   dl { grid-template-columns: 72px 1fr }
   .date-grid, .field-grid { grid-template-columns: 1fr }

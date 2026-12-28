@@ -51,7 +51,7 @@ let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeF
 let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false
 let rows = [], selected, currentTicket = null, digest
 let listing = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
-let freshness, loadedQuery, idle
+let loadedQuery, idle
 const listCache = new Map()
 const briefCache = new Map()
 const MAX_LIST_CACHE = 30
@@ -148,9 +148,42 @@ function resetRailSections() {
   }
 }
 
+function browseState() {
+  const idx = rows.findIndex(row => row.id === selected)
+  const canPrev = rows.length > 0 && idx > 0
+  const canNext = rows.length > 0 && (
+    idx < 0 || idx < rows.length - 1 || !el("more").hidden
+  )
+  return { idx, canPrev, canNext }
+}
+
+function updateBrowseButtons() {
+  const { canPrev, canNext } = browseState()
+  if (el("prev-ticket")) el("prev-ticket").disabled = !canPrev
+  if (el("next-ticket")) el("next-ticket").disabled = !canNext
+  for (const btn of el("detail").querySelectorAll("[data-step-ticket]")) {
+    const step = Number(btn.dataset.stepTicket)
+    btn.disabled = step < 0 ? !canPrev : !canNext
+  }
+}
+
+async function stepTicket(delta, { focusList = false } = {}) {
+  if (!rows.length) return
+  if (loadedQuery !== search.value) return
+  const currentIdx = rows.findIndex(row => row.id === selected)
+  const next = currentIdx < 0 ? 0 : currentIdx + delta
+  if (next < 0) return
+  if (next === rows.length && !el("more").hidden) await load({ more: true })
+  if (rows[next]) {
+    if (focusList) el("list").children[next]?.focus()
+    void select(rows[next].id, document.body.dataset.detail === "true")
+  }
+}
+
 function detailContext(extra = {}) {
+  const { canPrev, canNext } = browseState()
   return {
-    statuses, people, cycles, folders, editable, hosted,
+    statuses, people, cycles, folders, editable, hosted, canPrev, canNext,
     attachmentUrls: attachmentBlobUrls,
     confirmDeleteTicket: confirmDeleteTicketId,
     confirmDeleteAttachment: confirmDeleteAttachmentId,
@@ -511,7 +544,7 @@ function clear() {
   clusterMeta = null
   unclusteredCount = 0
   editable = false
-  selected = digest = freshness = null
+  selected = digest = null
   currentTicket = null
   confirmDeleteTicketId = ""
   confirmDeleteAttachmentId = ""
@@ -529,9 +562,8 @@ function clear() {
   setStatus("")
   el("refresh").classList.remove("is-loading")
   el("refresh").disabled = false
-  el("freshness").removeAttribute("title")
   el("heading").textContent = lane
-  el("count").textContent = el("freshness").textContent = ""
+  el("count").textContent = ""
   el("more").hidden = true
   el("more").disabled = false
   el("more").textContent = "Show more tickets"
@@ -549,6 +581,7 @@ function clear() {
   renderFilterBar({ cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, selectedTags: [], tagMode })
   renderList([], null, { statuses, people })
   renderDetail(null)
+  updateBrowseButtons()
 }
 
 function problem(error) {
@@ -568,20 +601,6 @@ function problem(error) {
     clear()
     el("status").textContent = "Session unavailable. Run aq open again."
   }
-}
-
-function showFreshness() {
-  if (!freshness) return
-  const { snapshot, check, changed } = freshness
-  const time = check?.checked || snapshot.captured
-  const age = Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 60000))
-  const label = check ? "Checked" : "Captured"
-  const when = age < 1 ? "just now" : age < 60 ? age + "m ago" :
-    age < 1440 ? Math.floor(age / 60) + "h ago" : new Date(time).toLocaleDateString()
-  const warning = changed ? "New snapshot available" : check?.flags ?
-    check.flags + " comparison flags" : check?.stale || age >= 30 ? "Stale" : ""
-  el("freshness").textContent = [warning, label + " " + when].filter(Boolean).join(" · ")
-  el("freshness").title = new Date(time).toLocaleString()
 }
 
 function applyTicketPatch(updated, options = {}) {
@@ -640,6 +659,7 @@ async function select(id, open = true, {
     row.setAttribute("aria-current", "true")
     if (!silent) row.scrollIntoView({ block: "nearest" })
   }
+  updateBrowseButtons()
   if (!id) {
     currentTicket = null
     if (hosted && signedIn) syncTicketUrl("")
@@ -714,7 +734,6 @@ async function load({
     account = signedIn = data.account
     editable = !!data.editable
     digest = data.snapshot.digest
-    freshness = data
     statuses = data.statuses?.length ? data.statuses : DEFAULT_STATUSES
     people = data.people ?? []
     cycles = data.cycles ?? []
@@ -750,7 +769,6 @@ async function load({
       ? (tags.find(t => t.name.toLowerCase() === selectedTags[0].toLowerCase()) ?? null)
       : null
 
-    showFreshness()
     el("account").textContent = account ? "Sign out" : "This device"
     for (const id of ORG_BUTTON_IDS) el(id).hidden = !editable
     el("heading").textContent = activeCycle?.name || activeFolder?.name ||
@@ -790,6 +808,7 @@ async function load({
       if (isSilentPass) listWrap.scrollTop = prevListScroll
       else if (!more) listWrap.scrollTop = 0
     }
+    updateBrowseButtons()
     const rolloverNotice = formatRollovers(data.rollovers)
     const notice = [statusMessage, rolloverNotice].filter(Boolean).join(" ")
     if (!isSilentPass || notice) setStatus(notice)
@@ -1163,6 +1182,8 @@ async function recomputeClustersNow(includeArchived) {
 
 el("refresh").onclick = () => load({ refresh: true })
 el("more").onclick = () => load({ more: true })
+el("prev-ticket").onclick = () => stepTicket(-1)
+el("next-ticket").onclick = () => stepTicket(1)
 el("new-ticket").onclick = () => openTicketModal()
 el("new-status").onclick = () => openStatusModal()
 el("new-person").onclick = () => openPersonModal()
@@ -1325,6 +1346,11 @@ el("filter-bar").onclick = event => {
 }
 
 el("workspace").addEventListener("click", async event => {
+  const stepBtn = event.target.closest("[data-step-ticket]")
+  if (stepBtn) {
+    void stepTicket(Number(stepBtn.dataset.stepTicket))
+    return
+  }
   const editTicket = event.target.closest("[data-edit-ticket]")
   if (editTicket) {
     if (currentTicket && currentTicket.id === editTicket.dataset.editTicket) {
@@ -2291,13 +2317,9 @@ document.addEventListener("keydown", async event => {
   } else if (["ArrowUp", "ArrowDown"].includes(event.key) && rows.length &&
       loadedQuery === search.value) {
     event.preventDefault()
-    const next = rows.findIndex(row => row.id === selected) +
-      (event.key === "ArrowUp" ? -1 : 1)
-    if (next === rows.length && !el("more").hidden) await load({ more: true })
-    if (rows[next]) {
-      if (el("list").contains(event.target)) el("list").children[next].focus()
-      void select(rows[next].id)
-    }
+    await stepTicket(event.key === "ArrowUp" ? -1 : 1, {
+      focusList: el("list").contains(event.target),
+    })
   }
 })
 
@@ -2393,5 +2415,4 @@ if (hosted) {
     if (event.persisted && !dialog.open) void load()
   })
 }
-setInterval(showFreshness, 30000)
 void load()
