@@ -353,7 +353,15 @@ export async function getAnyTicket(db, ref) {
   return JSON.parse(row.payload)
 }
 
-export async function createLocalTicket(db, input, now = Date.now()) {
+async function finishClusterSync(db, now, scheduleClusterSync) {
+  if (typeof scheduleClusterSync === "function") {
+    scheduleClusterSync(() => syncClusters(db, { now }))
+    return
+  }
+  await syncClusters(db, { now })
+}
+
+export async function createLocalTicket(db, input, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const allowedStatuses = await activeStatusNames(io)
   const defaultStatus = allowedStatuses.includes("Todo") ? "Todo" : allowedStatuses[0]
@@ -436,7 +444,7 @@ export async function createLocalTicket(db, input, now = Date.now()) {
     await attachTags(io, uuid, tags, iso)
   }
 
-  await syncClusters(db, { now })
+  await finishClusterSync(db, now, scheduleClusterSync)
   return ticket
 }
 
@@ -525,9 +533,9 @@ async function ensureWritableTicket(io, ref, now = Date.now()) {
 
 // Reads a ticket, builds its next state and writes it only if no other writer changed the
 // ticket in between. `build(ticket, iso, uuid)` returns the next payload and may throw.
-async function mutateTicket(io, ref, now, build) {
+async function mutateTicket(io, ref, now, build, initialRow = null) {
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
-    const row = await ensureWritableTicket(io, ref, now)
+    const row = attempt === 0 && initialRow ? initialRow : await ensureWritableTicket(io, ref, now)
     // updated_at is the ticket's version, so every write must change it: two writes in
     // the same millisecond would otherwise look like no write at all to a third writer.
     const previous = Date.parse(row.updatedAt)
@@ -551,7 +559,7 @@ async function mutateTicket(io, ref, now, build) {
   throw ticketError("Ticket changed while it was being updated. Retry.", 409)
 }
 
-export async function updateLocalTicket(db, input, now = Date.now()) {
+export async function updateLocalTicket(db, input, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const ref = input?.uuid || input?.id
   const expected = cleanExpectedStatus(input?.expectedStatus)
@@ -560,27 +568,28 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
     ? cleanMarkdown(input.comment, MAX_COMMENT, "Comment", true) : ""
   const commentAuthor = cleanLine(input?.commentAuthor, MAX_FIELD, "Author", false) || "Leisure user"
 
-  const allowedStatuses = await activeStatusNames(io)
-  const resolvedAssignee = input?.assignee !== undefined
-    ? await resolveCanonicalAssignee(io, input.assignee) : undefined
-
+  const needsStatus = input?.status !== undefined || input?.state !== undefined
   let nextCycleId
   if (input?.cycleId !== undefined) {
     nextCycleId = cleanLine(input.cycleId, 64, "Cycle ID", false)
-    if (nextCycleId) {
-      const exists = await io.first("SELECT id FROM cycles WHERE id=?", nextCycleId)
-      if (!exists) throw ticketError("Cycle not found", 404)
-    }
   }
   let nextFolderId
   if (input?.folderId !== undefined) {
     nextFolderId = cleanLine(input.folderId, 64, "Folder ID", false)
-    if (nextFolderId) {
-      const exists = await io.first("SELECT id FROM folders WHERE id=?", nextFolderId)
-      if (!exists) throw ticketError("Folder not found", 404)
-    }
   }
 
+  const parsedTarget = parseTicketRef(ref)
+  const [allowedStatuses, resolvedAssignee, cycleExists, folderExists, existingLocal] = await Promise.all([
+    needsStatus ? activeStatusNames(io) : Promise.resolve(STATUSES),
+    input?.assignee !== undefined ? resolveCanonicalAssignee(io, input.assignee) : Promise.resolve(undefined),
+    nextCycleId ? io.first("SELECT id FROM cycles WHERE id=?", nextCycleId) : Promise.resolve(null),
+    nextFolderId ? io.first("SELECT id FROM folders WHERE id=?", nextFolderId) : Promise.resolve(null),
+    parsedTarget.number != null || parsedTarget.uuid ? readLocalRow(io, parsedTarget) : Promise.resolve(null),
+  ])
+  if (nextCycleId && !cycleExists) throw ticketError("Cycle not found", 404)
+  if (nextFolderId && !folderExists) throw ticketError("Folder not found", 404)
+
+  const initialRow = existingLocal ? writableRow(existingLocal) : null
   const { uuid, ticket: updated, iso } = await mutateTicket(io, ref, now, (ticket, iso) => {
     const current = String(ticket.status ?? "").toLowerCase()
     if (expected && !expected.some(status => status.toLowerCase() === current)) {
@@ -633,7 +642,7 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
       } : {}),
       updatedAt: iso,
     }
-  })
+  }, initialRow)
 
   if (nextCycleId !== undefined) {
     if (nextCycleId) {
@@ -675,11 +684,25 @@ export async function updateLocalTicket(db, input, now = Date.now()) {
     }
   }
 
-  await syncClusters(db, { now })
+  const affectsClusters = input?.title !== undefined
+    || input?.description !== undefined
+    || input?.project !== undefined
+    || input?.archived !== undefined
+    || input?.relations !== undefined
+    || input?.blockedBy !== undefined
+    || input?.blocks !== undefined
+    || input?.relatedTo !== undefined
+    || replaceTagsInput !== undefined
+    || addTagsInput !== undefined
+    || removeTagsInput !== undefined
+    || Boolean(commentBody)
+  if (affectsClusters) {
+    await finishClusterSync(db, now, scheduleClusterSync)
+  }
   return updated
 }
 
-export async function addLocalComment(db, input, now = Date.now()) {
+export async function addLocalComment(db, input, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const ref = input?.uuid || input?.id
   const body = cleanMarkdown(input?.body, MAX_COMMENT, "Comment", true)
@@ -689,11 +712,11 @@ export async function addLocalComment(db, input, now = Date.now()) {
     comment = { id: globalThis.crypto.randomUUID(), author, body, createdAt: iso }
     return { ...ticket, source: "leisure", comments: [...(ticket.comments ?? []), comment], updatedAt: iso }
   })
-  await syncClusters(db, { now })
+  await finishClusterSync(db, now, scheduleClusterSync)
   return { id: updated.id, uuid, comment, ticket: updated }
 }
 
-export async function deleteLocalTicket(db, ref, { store = null } = {}) {
+export async function deleteLocalTicket(db, ref, { store = null, scheduleClusterSync } = {}) {
   const { number, uuid: parsedUuid } = parseTicketRef(ref)
   if (number == null && !parsedUuid) throw ticketError("Ticket ID is required")
   const io = adapter(db)
@@ -732,7 +755,7 @@ export async function deleteLocalTicket(db, ref, { store = null } = {}) {
     }
   }
   await io.run("DELETE FROM local_tickets WHERE uuid=?", row.uuid)
-  await syncClusters(db)
+  await finishClusterSync(db, Date.now(), scheduleClusterSync)
   return { id: ticket.id, uuid: row.uuid, deleted: true }
 }
 
@@ -1021,7 +1044,7 @@ export async function livePickup(db, org) {
  * The existing assignee is kept. `assignee` is used only when the ticket has none.
  * `comment` is stored in the same write as the status change.
  */
-export async function claimLocalTicket(db, input = {}, org, now = Date.now()) {
+export async function claimLocalTicket(db, input = {}, org, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const requested = typeof input?.id === "string" && input.id.trim() ? input.id.trim() : null
   const claimant = cleanLine(input?.assignee, MAX_FIELD, "Assignee", false)
@@ -1056,7 +1079,7 @@ export async function claimLocalTicket(db, input = {}, org, now = Date.now()) {
 
   if (requested) {
     const res = await claim(requested)
-    await syncClusters(db, { now })
+    if (commentBody) await finishClusterSync(db, now, scheduleClusterSync)
     return { claimed: true, ticket: res.ticket }
   }
 
@@ -1073,7 +1096,7 @@ export async function claimLocalTicket(db, input = {}, org, now = Date.now()) {
     tried.add(candidate.id)
     try {
       const res = await claim(candidate.id)
-      await syncClusters(db, { now })
+      if (commentBody) await finishClusterSync(db, now, scheduleClusterSync)
       return { claimed: true, ticket: res.ticket }
     } catch (err) {
       // Lost the race for this ticket: try the next candidate.

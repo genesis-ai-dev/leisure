@@ -316,6 +316,29 @@ export function nextCycleFor(cycles, expiredCycle, today = todayISO()) {
     ?? null
 }
 
+async function finishClusterSync(db, now, scheduleClusterSync) {
+  if (typeof scheduleClusterSync === "function") {
+    scheduleClusterSync(() => syncClusters(db, { now }))
+    return
+  }
+  await syncClusters(db, { now })
+}
+
+export function hasPotentialExpiredRollover(org, today = todayISO()) {
+  if (!org?.cycles?.length || !org?.ticketCycle?.size) return false
+  const expiredWithTarget = new Set()
+  for (const cycle of org.cycles) {
+    if (cycle.status === "completed" && nextCycleFor(org.cycles, cycle, today)) {
+      expiredWithTarget.add(cycle.id)
+    }
+  }
+  if (!expiredWithTarget.size) return false
+  for (const cycleId of org.ticketCycle.values()) {
+    if (expiredWithTarget.has(cycleId)) return true
+  }
+  return false
+}
+
 export async function planExpiredRollover(db, now = Date.now()) {
   const io = adapter(db)
   const today = todayISO(now)
@@ -332,21 +355,33 @@ export async function planExpiredRollover(db, now = Date.now()) {
     if (target) targetBySource.set(cycle.id, { from: cycle, to: target })
   }
   if (!targetBySource.size) return { moves: [], rollovers: [] }
-  const linearAssigned = await safeAll(io,
+  const queries = [
     `SELECT tc.uuid, tc.cycle_id, t.status, t.archived
      FROM ticket_cycles tc
      JOIN tickets t ON t.uuid = tc.uuid
-     WHERE t.snapshot = (SELECT digest FROM current_snapshot WHERE singleton = 1)`)
-  const localAssigned = await safeAll(io,
+     WHERE t.snapshot = (SELECT digest FROM current_snapshot WHERE singleton = 1)`,
     `SELECT tc.uuid, tc.cycle_id, lt.status, lt.archived
      FROM ticket_cycles tc
-     JOIN local_tickets lt ON lt.uuid = tc.uuid`)
+     JOIN local_tickets lt ON lt.uuid = tc.uuid`,
+    "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC",
+  ]
+  let loaded
+  try {
+    loaded = await io.batchAll(queries)
+  } catch (err) {
+    if (!/no such table/i.test(err?.message ?? "")) throw err
+    loaded = await Promise.all(queries.map(sql => safeAll(io, sql)))
+  }
+  const [linearAssigned, localAssigned, statusRows] = loaded
   const localUuids = new Set(localAssigned.map(r => r.uuid))
   const assigned = [
     ...localAssigned,
     ...linearAssigned.filter(r => !localUuids.has(r.uuid)),
   ]
-  const statusByKey = await loadStatusMap(io)
+  const statusList = statusRows.length
+    ? statusRows.map(formatStatusRow)
+    : DEFAULT_STATUSES.map(s => ({ ...s, createdAt: null }))
+  const statusByKey = new Map(statusList.map(s => [s.name.toLowerCase(), s]))
   const moves = []
   const summary = new Map()
   for (const row of assigned) {
@@ -376,12 +411,10 @@ export async function rolloverExpiredCycles(db, now = Date.now()) {
   if (!plan.moves.length) return { moved: 0, rollovers: [] }
   const io = adapter(db)
   const assignedAt = new Date(now).toISOString()
-  for (const move of plan.moves) {
-    await io.run(
-      "INSERT OR REPLACE INTO ticket_cycles (uuid, cycle_id, assigned_at) VALUES (?,?,?)",
-      move.uuid, move.toId, assignedAt,
-    )
-  }
+  await io.batchRun(plan.moves.map(move => [
+    "INSERT OR REPLACE INTO ticket_cycles (uuid, cycle_id, assigned_at) VALUES (?,?,?)",
+    move.uuid, move.toId, assignedAt,
+  ]))
   return { moved: plan.moves.length, rollovers: plan.rollovers }
 }
 
@@ -557,7 +590,7 @@ export async function createTag(db, input, now = Date.now()) {
   return formatTagRow({ name, color, created_at: createdAt })
 }
 
-export async function updateTag(db, input, now = Date.now()) {
+export async function updateTag(db, input, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const name = cleanTagName(input?.name)
   const existing = await io.first(
@@ -598,7 +631,7 @@ export async function updateTag(db, input, now = Date.now()) {
     await io.run("UPDATE OR IGNORE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
       nextName, existing.name)
     await io.run("DELETE FROM ticket_tags WHERE tag=? COLLATE NOCASE", existing.name)
-    await syncClusters(db, { now })
+    await finishClusterSync(db, now, scheduleClusterSync)
   } else {
     await io.run("UPDATE ticket_tags SET tag=? WHERE tag=? COLLATE NOCASE",
       nextName, existing.name)
@@ -606,7 +639,7 @@ export async function updateTag(db, input, now = Date.now()) {
   return formatTagRow({ ...existing, name: nextName, color })
 }
 
-export async function deleteTag(db, name) {
+export async function deleteTag(db, name, { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const cleanName = cleanTagName(name)
   const existing = await io.first("SELECT name FROM tags WHERE name=? COLLATE NOCASE", cleanName)
@@ -614,7 +647,7 @@ export async function deleteTag(db, name) {
   if (!existing && !used) throw orgError("Tag not found", 404)
   await io.run("DELETE FROM ticket_tags WHERE tag=? COLLATE NOCASE", cleanName)
   await io.run("DELETE FROM tags WHERE name=? COLLATE NOCASE", cleanName)
-  await syncClusters(db)
+  await finishClusterSync(db, Date.now(), scheduleClusterSync)
   return { name: existing?.name ?? cleanName, deleted: true }
 }
 
@@ -934,15 +967,47 @@ export async function setTicketFolder(db, ref, folderId, now = Date.now()) {
   return { uuid, folderId: cleanId }
 }
 
-export async function addTicketTag(db, ref, tagName, color, now = Date.now()) {
+export async function findPersonUsername(db, ...refs) {
+  const candidates = refs
+    .map(r => (typeof r === "string" ? r.trim() : ""))
+    .filter(Boolean)
+  if (!candidates.length) return null
+  const io = adapter(db)
+  const rows = await safeAll(io,
+    "SELECT username, display_name, email FROM people ORDER BY username COLLATE NOCASE ASC")
+  if (!rows.length) return null
+  const byUsername = new Map()
+  const byEmail = new Map()
+  const byDisplay = new Map()
+  for (const row of rows) {
+    byUsername.set(row.username.toLowerCase(), row.username)
+    if (row.email && !byEmail.has(row.email.toLowerCase())) {
+      byEmail.set(row.email.toLowerCase(), row.username)
+    }
+    if (row.display_name && !byDisplay.has(row.display_name.toLowerCase())) {
+      byDisplay.set(row.display_name.toLowerCase(), row.username)
+    }
+  }
+  for (const trimmed of candidates) {
+    const stripped = trimmed.startsWith("@") && trimmed.length > 1 ? trimmed.slice(1).trim() : trimmed
+    const hit = byUsername.get(stripped.toLowerCase())
+      ?? byEmail.get(trimmed.toLowerCase())
+      ?? byDisplay.get(trimmed.toLowerCase())
+    if (hit) return hit
+  }
+  return null
+}
+
+export async function addTicketTag(db, ref, tagName, color, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const uuid = await resolveTicketUuid(db, ref)
   const cleaned = cleanTagName(tagName)
   const existing = await io.first("SELECT name,color FROM tags WHERE name=? COLLATE NOCASE", cleaned)
   const timestamp = new Date(now).toISOString()
   let canonical = existing?.name
+  let resolvedColor = existing?.color || "slate"
   if (!canonical) {
-    const resolvedColor = cleanColor(color, "slate")
+    resolvedColor = cleanColor(color, "slate")
     await io.run("INSERT OR IGNORE INTO tags (name,color,created_at) VALUES (?,?,?)",
       cleaned, resolvedColor, timestamp)
     canonical = cleaned
@@ -951,11 +1016,11 @@ export async function addTicketTag(db, ref, tagName, color, now = Date.now()) {
     "INSERT OR IGNORE INTO ticket_tags (uuid, tag, assigned_at) VALUES (?,?,?)",
     uuid, canonical, timestamp,
   )
-  await syncClusters(db, { now })
-  return { uuid, tag: canonical }
+  await finishClusterSync(db, now, scheduleClusterSync)
+  return { uuid, tag: canonical, color: resolvedColor }
 }
 
-export async function removeTicketTag(db, ref, tagName, now = Date.now()) {
+export async function removeTicketTag(db, ref, tagName, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const uuid = await resolveTicketUuid(db, ref)
   const cleaned = cleanTagName(tagName)
@@ -970,12 +1035,12 @@ export async function removeTicketTag(db, ref, tagName, now = Date.now()) {
       label => typeof label === "string" && label.trim().toLowerCase() === cleaned.toLowerCase(),
     )
     if (hasMirroredLabel) {
-      await updateLocalTicket(db, { uuid, removeTags: [cleaned] }, now)
+      await updateLocalTicket(db, { uuid, removeTags: [cleaned] }, now, { scheduleClusterSync })
       return { uuid, tag: cleaned, removed: true }
     }
   }
   await io.run("DELETE FROM ticket_tags WHERE uuid=? AND tag=? COLLATE NOCASE", uuid, cleaned)
-  await syncClusters(db, { now })
+  await finishClusterSync(db, now, scheduleClusterSync)
   return { uuid, tag: cleaned, removed: true }
 }
 
@@ -1460,8 +1525,9 @@ export function findFolder(folders, ref) {
   return found
 }
 
-export async function handleOrgAction(db, path, data, { store = null } = {}) {
+export async function handleOrgAction(db, path, data, { store = null, scheduleClusterSync = null } = {}) {
   const action = data?.action
+  const clusterOpts = scheduleClusterSync ? { scheduleClusterSync } : {}
   switch (path) {
     case "/cycles":
       switch (action) {
@@ -1482,8 +1548,8 @@ export async function handleOrgAction(db, path, data, { store = null } = {}) {
     case "/tags":
       switch (action) {
         case "create": return await createTag(db, data)
-        case "update": return await updateTag(db, data)
-        case "delete": return await deleteTag(db, data.name)
+        case "update": return await updateTag(db, data, Date.now(), clusterOpts)
+        case "delete": return await deleteTag(db, data.name, clusterOpts)
         default: throw orgError("Unknown tag action")
       }
     case "/statuses":
@@ -1511,14 +1577,14 @@ export async function handleOrgAction(db, path, data, { store = null } = {}) {
       }
     case "/ticket":
       switch (action) {
-        case "create": return await createLocalTicket(db, data)
-        case "update": return await updateLocalTicket(db, data)
-        case "delete": return await deleteLocalTicket(db, data.uuid || data.id, { store })
-        case "comment": return await addLocalComment(db, data)
+        case "create": return await createLocalTicket(db, data, Date.now(), clusterOpts)
+        case "update": return await updateLocalTicket(db, data, Date.now(), clusterOpts)
+        case "delete": return await deleteLocalTicket(db, data.uuid || data.id, { store, ...clusterOpts })
+        case "comment": return await addLocalComment(db, data, Date.now(), clusterOpts)
         case "set-cycle": return await setTicketCycle(db, data.id, data.cycleId)
         case "set-folder": return await setTicketFolder(db, data.id, data.folderId)
-        case "add-tag": return await addTicketTag(db, data.id, data.tag, data.color)
-        case "remove-tag": return await removeTicketTag(db, data.id, data.tag)
+        case "add-tag": return await addTicketTag(db, data.id, data.tag, data.color, Date.now(), clusterOpts)
+        case "remove-tag": return await removeTicketTag(db, data.id, data.tag, Date.now(), clusterOpts)
         default: throw orgError("Unknown ticket action")
       }
     default:

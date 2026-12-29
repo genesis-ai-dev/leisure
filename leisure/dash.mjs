@@ -6,7 +6,8 @@ import {
 } from "./attachments.mjs"
 import { ensureClustersFresh } from "./clusters.mjs"
 import {
-  enrichTicket, filterAndPage, handleOrgAction, loadOrgState, parseLabels,
+  enrichTicket, filterAndPage, findPersonUsername, handleOrgAction,
+  hasPotentialExpiredRollover, loadOrgState, parseLabels,
   resolvePerson, rolloverExpiredCycles, summarizeRow,
 } from "./organize.mjs"
 import {
@@ -148,7 +149,8 @@ async function brief(db, { id, digest }, links) {
 async function list(db, {
   query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
   priority = "", sort = "newest", tags = [], tagMode = "all", offset = 0, limit = 50, digest,
-}, { keepSignedIn = false, token = "" } = {}, links = {}) {
+  includeFirstTicket = true,
+}, { keepSignedIn = false, token = "", email = "", username = "" } = {}, links = {}, ctx = null) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
       !Number.isSafeInteger(offset) || offset < 0 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
@@ -177,16 +179,28 @@ async function list(db, {
   } else {
     lookup = db.prepare(index + " ORDER BY number DESC")
   }
-  const [[meta, hits], localHits, rolled, clustersUpdated, initialOrg] = await Promise.all([
+  const [[meta, hits], localHits, initialOrg] = await Promise.all([
     db.batch([db.prepare(current), lookup]),
     query.trim() ? searchLocalIndexRows(db, query) : localIndexRows(db),
-    rolloverExpiredCycles(db),
-    ensureClustersFresh(db),
     loadOrgState(db),
   ])
   const snapshot = meta.results[0]
   if (!snapshot) return reply(503)
   if (digest && digest !== snapshot.digest) return reply(409)
+
+  // Only hit D1 for expired cycle rollover when an expired cycle actually has assigned tickets.
+  const needsRollover = hasPotentialExpiredRollover(initialOrg)
+  // Only build clusters synchronously on initial bootstrap; subsequent snapshot drift refreshes in background.
+  const needsInitialClusters = !initialOrg.clusterMeta?.updatedAt
+  if (!needsInitialClusters && typeof ctx?.waitUntil === "function" &&
+      !String(initialOrg.clusterMeta.fingerprint ?? "").includes(`snap:${snapshot.digest}:`)) {
+    ctx.waitUntil(ensureClustersFresh(db).catch(() => {}))
+  }
+  const [rolled, clustersUpdated] = await Promise.all([
+    needsRollover ? rolloverExpiredCycles(db) : Promise.resolve({ moved: 0, rollovers: [] }),
+    needsInitialClusters ? ensureClustersFresh(db) : Promise.resolve(false),
+  ])
+
   const combined = mergeIndexRows(hits.results, localHits)
   const org = (rolled.moved || clustersUpdated) ? await loadOrgState(db) : initialOrg
   let page, items
@@ -200,7 +214,7 @@ async function list(db, {
   }
   const linearNumbers = items.filter(i => i.source !== "leisure").map(i => i.number)
   const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
-  const firstItem = offset === 0 ? items[0] ?? null : null
+  const firstItem = includeFirstTicket !== false && offset === 0 ? items[0] ?? null : null
   const [linearRes, localByUuid, firstRaw] = await Promise.all([
     linearNumbers.length ? db.prepare(`
       SELECT 'AQU-'||number AS id, uuid, status, json_extract(payload,'$.title') AS title,
@@ -239,15 +253,19 @@ async function list(db, {
     ...enrichTicket(firstRecord, org),
     decisions: links[firstRecord.id] ?? [],
   } : null
+  const currentUser = (email || username)
+    ? ((resolvePerson(org, email) ?? resolvePerson(org, username))?.username || username || email)
+    : ""
   return reply(200, {
     ...page, rows, snapshot, account: true, editable: true,
+    ...(currentUser ? { currentUser } : {}),
     ...(firstTicket ? { firstTicket } : {}),
     ...(keepSignedIn ? { keepSignedIn: true } : {}),
     ...(rolled.moved ? { rollovers: rolled.rollovers } : {}),
   }, keepSignedIn && token ? cookie(token, true) : {})
 }
 
-export async function dashboard(request, env, links = {}) {
+export async function dashboard(request, env, links = {}, ctx = null) {
   const { origin, pathname, search } = new URL(request.url)
   if (origin !== site || search) return reply(404)
   try {
@@ -294,9 +312,8 @@ export async function dashboard(request, env, links = {}) {
         if (!upload.ticketId) return reply(400, { error: "Ticket ID is required" })
         let uploadedBy = username || email || ""
         if (username || email) {
-          const org = await loadOrgState(env.DB)
-          const matched = resolvePerson(org, email) ?? resolvePerson(org, username)
-          uploadedBy = matched?.username || username || email
+          const matched = await findPersonUsername(env.DB, email, username)
+          uploadedBy = matched || username || email
         }
         const saved = await createTicketAttachment(env.DB, {
           ticketRef: upload.ticketId,
@@ -330,12 +347,17 @@ export async function dashboard(request, env, links = {}) {
       try {
         let payload = data
         if (pathname === "/ticket" && data.action === "comment" && !data.author && (username || email)) {
-          const org = await loadOrgState(env.DB)
-          const matched = resolvePerson(org, email) ?? resolvePerson(org, username)
-          payload = { ...data, author: matched?.username || username || email }
+          const matched = await findPersonUsername(env.DB, email, username)
+          payload = { ...data, author: matched || username || email }
+        }
+        const scheduleClusterSync = task => {
+          if (typeof ctx?.waitUntil === "function") {
+            ctx.waitUntil(Promise.resolve().then(task).catch(() => {}))
+          }
         }
         return reply(200, await handleOrgAction(env.DB, pathname, payload, {
           store: r2AttachmentStore(env.FILES),
+          scheduleClusterSync,
         }))
       } catch (err) {
         if (err?.status) return reply(err.status, { error: err.message })
@@ -343,7 +365,7 @@ export async function dashboard(request, env, links = {}) {
       }
     }
     return pathname === "/list"
-      ? await list(env.DB, data, { keepSignedIn, token }, links)
+      ? await list(env.DB, data, { keepSignedIn, token, email, username }, links, ctx)
       : await brief(env.DB, data, links)
   } catch (err) {
     console.error(JSON.stringify({

@@ -48,8 +48,9 @@ if (!hosted) {
 if (key) sessionStorage.setItem("launch", key)
 
 let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", priorityFilter = "", sortOrder = "newest", selectedTags = [], tagMode = "all"
-let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false
+let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false, currentUser = ""
 let rows = [], totalCount = 0, selected, currentTicket = null, digest
+const PRIORITY_NAMES = ["None", "Urgent", "High", "Medium", "Low"]
 let listing = 0, viewVersion = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
 let loadingList = false, loadingMore = false, jumpingBottom = false, inboxTagQuery = ""
 let loadedQuery, idle
@@ -1054,6 +1055,7 @@ function clear() {
   clusterMeta = null
   unclusteredCount = 0
   editable = false
+  currentUser = ""
   selected = digest = null
   currentTicket = null
   confirmDeleteTicketId = ""
@@ -1117,9 +1119,70 @@ function problem(error) {
   }
 }
 
+function captureTicketSnapshot() {
+  return {
+    id: currentTicket?.id ?? null,
+    ticket: currentTicket ? { ...currentTicket } : null,
+    rows: rows.slice(),
+    lastLanes: lastLanes.map(l => ({ ...l })),
+  }
+}
+
+function restoreTicketSnapshot(snap) {
+  if (!snap) return
+  lastLanes = snap.lastLanes
+  renderLanes(lastLanes, lane, statuses)
+  rows = snap.rows
+  const listWrap = el("list").parentElement
+  const scrollTop = listWrap.scrollTop
+  renderList(rows, selected, { statuses, people })
+  listWrap.scrollTop = scrollTop
+  if (snap.ticket && selected === snap.id) {
+    currentTicket = snap.ticket
+    renderDetail(currentTicket, detailContext({ preserveState: true }))
+    hydrateAttachmentImages()
+    rememberBrief(currentTicket)
+  }
+  listCache.clear()
+}
+
+function adjustLaneCounts(prevTicket, nextTicket) {
+  if (!prevTicket || !nextTicket || !lastLanes.length) return
+  const wasArchived = Boolean(prevTicket.archivedAt)
+  const nowArchived = Boolean(nextTicket.archivedAt)
+  const prevStatus = prevTicket.status
+  const nextStatus = nextTicket.status
+  if (wasArchived === nowArchived && prevStatus === nextStatus) return
+  const delta = new Map()
+  const add = (name, n) => {
+    if (!name) return
+    delta.set(name, (delta.get(name) ?? 0) + n)
+  }
+  if (!wasArchived && nowArchived) {
+    add("All tickets", -1)
+    add(prevStatus, -1)
+    add("Archived", 1)
+  } else if (wasArchived && !nowArchived) {
+    add("All tickets", 1)
+    add(nextStatus, 1)
+    add("Archived", -1)
+  } else if (!wasArchived && !nowArchived && prevStatus !== nextStatus) {
+    add(prevStatus, -1)
+    add(nextStatus, 1)
+  }
+  if (!delta.size) return
+  lastLanes = lastLanes.map(item => {
+    const d = delta.get(item.name) ?? 0
+    return d ? { ...item, count: Math.max(0, Number(item.count ?? 0) + d) } : item
+  })
+  renderLanes(lastLanes, lane, statuses)
+}
+
 function applyTicketPatch(updated, options = {}) {
   if (!updated || !currentTicket || currentTicket.id !== updated.id) return
-  const resolvedPerson = findPerson(people, updated.assignee)
+  const prevTicket = currentTicket
+  const nextAssignee = updated.assignee !== undefined ? updated.assignee : currentTicket.assignee
+  const resolvedPerson = findPerson(people, nextAssignee)
   currentTicket = {
     ...currentTicket,
     ...updated,
@@ -1135,6 +1198,7 @@ function applyTicketPatch(updated, options = {}) {
       color: resolvedPerson.color,
     } : null,
   }
+  adjustLaneCounts(prevTicket, currentTicket)
   const idx = rows.findIndex(r => r.id === updated.id)
   if (idx >= 0) {
     const listWrap = el("list").parentElement
@@ -1147,6 +1211,13 @@ function applyTicketPatch(updated, options = {}) {
       updatedAt: currentTicket.updatedAt,
       assignee: currentTicket.assignee,
       assigneePerson: currentTicket.assigneePerson,
+      cycleId: currentTicket.cycle?.id ?? null,
+      cycleNumber: currentTicket.cycle?.number ?? null,
+      cycleName: currentTicket.cycle?.name ?? null,
+      folderId: currentTicket.folder?.id ?? null,
+      folderName: currentTicket.folder?.name ?? null,
+      folderColor: currentTicket.folder?.color ?? null,
+      tags: currentTicket.tags ?? row.tags,
       source: currentTicket.source || row.source,
     } : row)
     renderList(rows, selected, { statuses, people })
@@ -1256,6 +1327,7 @@ async function load({
     loadedQuery = query
     account = signedIn = data.account
     editable = !!data.editable
+    if (typeof data.currentUser === "string" && data.currentUser) currentUser = data.currentUser
     digest = data.snapshot.digest
     statuses = data.statuses?.length ? data.statuses : DEFAULT_STATUSES
     people = data.people ?? []
@@ -1405,6 +1477,7 @@ async function load({
       offset: more ? rows.length : 0,
       limit: pageLimit,
       digest: more ? digest : undefined, refresh,
+      ...(silent && !refreshDetail ? { includeFirstTicket: false } : {}),
     })
     if (version !== listing) return
     await applyListData(data, { revalidating: servedFromCache })
@@ -1988,15 +2061,25 @@ el("workspace").addEventListener("click", async event => {
   if (toggleArchive) {
     const id = toggleArchive.dataset.toggleArchiveTicket
     const currentlyArchived = toggleArchive.dataset.archived === "true"
-    ticketMutation++
+    const myMutation = ++ticketMutation
+    const snap = captureTicketSnapshot()
+    const nowIso = new Date().toISOString()
+    const msg = currentlyArchived ? `Restored ${id}.` : `Archived ${id}.`
+    if (currentTicket && currentTicket.id === id) {
+      applyTicketPatch({ id, archivedAt: currentlyArchived ? null : nowIso, updatedAt: nowIso })
+    }
+    setStatus(msg)
     try {
       const saved = await api("ticket", { action: "update", id, archived: !currentlyArchived })
-      applyTicketPatch(saved)
-      await load({
-        silent: true, preserve: true, refreshDetail: false,
-        statusMessage: currentlyArchived ? `Restored ${id}.` : `Archived ${id}.`,
-      })
-    } catch (error) { problem(error) }
+      if (myMutation === ticketMutation) {
+        applyTicketPatch(saved)
+        await load({ silent: true, preserve: true, refreshDetail: false, statusMessage: msg })
+      }
+    } catch (error) {
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
+      problem(error)
+    }
     return
   }
   const delTicket = event.target.closest("[data-delete-ticket]")
@@ -2021,13 +2104,27 @@ el("workspace").addEventListener("click", async event => {
   }
   const removeTag = event.target.closest("[data-remove-tag]")
   if (removeTag) {
-    ticketMutation++
+    const id = removeTag.dataset.ticketId
+    const tag = removeTag.dataset.removeTag
+    const myMutation = ++ticketMutation
+    const snap = captureTicketSnapshot()
+    if (currentTicket && currentTicket.id === id) {
+      const existing = currentTicket.tags ?? (currentTicket.labels ?? []).map(label => ({
+        name: label, color: "slate", source: "linear",
+      }))
+      const nextTags = existing.filter(t => t.name.toLowerCase() !== tag.toLowerCase())
+      applyTicketPatch({ id, tags: nextTags })
+    }
     try {
-      await api("ticket", {
-        action: "remove-tag", id: removeTag.dataset.ticketId, tag: removeTag.dataset.removeTag,
-      })
-      await load({ silent: true, preserve: true, refreshDetail: true })
-    } catch (error) { problem(error) }
+      await api("ticket", { action: "remove-tag", id, tag })
+      if (myMutation === ticketMutation) {
+        await load({ silent: true, preserve: true, refreshDetail: false })
+      }
+    } catch (error) {
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
+      problem(error)
+    }
     return
   }
   const detailTag = event.target.closest("#detail [data-filter-tag]")
@@ -2073,72 +2170,107 @@ function closePropMenus(except = null) {
 
 async function applyPropSelection(field, id, value) {
   if (!field || !id) return
-  ticketMutation++
+  const myMutation = ++ticketMutation
+  const snap = captureTicketSnapshot()
+  const nowIso = new Date().toISOString()
   if (field === "status") {
+    if (currentTicket && currentTicket.id === id) {
+      const history = Array.isArray(currentTicket.stateHistory)
+        ? currentTicket.stateHistory.map(e => ({ ...e })) : []
+      if (value !== currentTicket.status) {
+        if (history.length && !history.at(-1).endedAt) history.at(-1).endedAt = nowIso
+        history.push({ state: value, startedAt: nowIso })
+      }
+      applyTicketPatch({ id, status: value, stateHistory: history, updatedAt: nowIso })
+    }
     try {
       const saved = await api("ticket", { action: "update", id, status: value })
-      applyTicketPatch(saved)
-      await load({ silent: true, preserve: true, refreshDetail: false })
+      if (myMutation === ticketMutation) {
+        applyTicketPatch(saved)
+        await load({ silent: true, preserve: true, refreshDetail: false })
+      }
     } catch (error) {
-      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
       problem(error)
     }
     return
   }
   if (field === "priority") {
+    const num = Number(value)
+    if (currentTicket && currentTicket.id === id) {
+      applyTicketPatch({
+        id,
+        priority: { value: num, name: PRIORITY_NAMES[num] ?? "None" },
+        updatedAt: nowIso,
+      })
+    }
     try {
-      const saved = await api("ticket", { action: "update", id, priority: Number(value) })
-      applyTicketPatch(saved)
-      await load({ silent: true, preserve: true, refreshDetail: false })
+      const saved = await api("ticket", { action: "update", id, priority: num })
+      if (myMutation === ticketMutation) {
+        applyTicketPatch(saved)
+        await load({ silent: true, preserve: true, refreshDetail: false })
+      }
     } catch (error) {
-      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
       problem(error)
     }
     return
   }
   if (field === "assignee") {
+    if (currentTicket && currentTicket.id === id) {
+      applyTicketPatch({ id, assignee: value || null, updatedAt: nowIso })
+    }
     try {
       const saved = await api("ticket", { action: "update", id, assignee: value || null })
-      applyTicketPatch(saved)
-      await load({ silent: true, preserve: true, refreshDetail: false })
+      if (myMutation === ticketMutation) {
+        applyTicketPatch(saved)
+        await load({ silent: true, preserve: true, refreshDetail: false })
+      }
     } catch (error) {
-      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
       problem(error)
     }
     return
   }
   if (field === "cycle") {
     const nextCycleId = value || null
+    if (currentTicket && currentTicket.id === id) {
+      applyTicketPatch({
+        id,
+        cycle: nextCycleId ? (cycles.find(c => c.id === nextCycleId) ?? null) : null,
+      })
+    }
     try {
       await api("ticket", { action: "set-cycle", id, cycleId: nextCycleId })
-      if (currentTicket && currentTicket.id === id) {
-        currentTicket = {
-          ...currentTicket,
-          cycle: nextCycleId ? (cycles.find(c => c.id === nextCycleId) ?? null) : null,
-        }
-        renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) {
+        await load({ silent: true, preserve: true, refreshDetail: false })
       }
-      await load({ silent: true, preserve: true, refreshDetail: true })
     } catch (error) {
-      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
       problem(error)
     }
     return
   }
   if (field === "folder") {
     const nextFolderId = value || null
+    if (currentTicket && currentTicket.id === id) {
+      applyTicketPatch({
+        id,
+        folder: nextFolderId ? (folders.find(f => f.id === nextFolderId) ?? null) : null,
+      })
+    }
     try {
       await api("ticket", { action: "set-folder", id, folderId: nextFolderId })
-      if (currentTicket && currentTicket.id === id) {
-        currentTicket = {
-          ...currentTicket,
-          folder: nextFolderId ? (folders.find(f => f.id === nextFolderId) ?? null) : null,
-        }
-        renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) {
+        await load({ silent: true, preserve: true, refreshDetail: false })
       }
-      await load({ silent: true, preserve: true, refreshDetail: false })
     } catch (error) {
-      if (currentTicket) renderDetail(currentTicket, detailContext({ preserveState: true }))
+      if (myMutation === ticketMutation) restoreTicketSnapshot(snap)
+      else void load({ silent: true, preserve: true, refreshDetail: true })
       problem(error)
     }
   }
@@ -2265,24 +2397,49 @@ el("detail").addEventListener("submit", async event => {
   if (commentForm) {
     event.preventDefault()
     const input = commentForm.querySelector("textarea")
-    const submitBtn = commentForm.querySelector("button[type=submit]")
+    const id = commentForm.dataset.addCommentForm
     const body = input.value.trim()
     if (!body) return
-    ticketMutation++
-    if (submitBtn) submitBtn.disabled = true
+    const myMutation = ++ticketMutation
+    const snap = captureTicketSnapshot()
+    const nowIso = new Date().toISOString()
+    const tempId = "pending-" + myMutation
+    input.value = ""
+    if (currentTicket && currentTicket.id === id) {
+      const optimisticComment = {
+        id: tempId,
+        author: currentUser || "Leisure user",
+        body,
+        createdAt: nowIso,
+      }
+      applyTicketPatch({
+        id,
+        comments: [...(currentTicket.comments ?? []), optimisticComment],
+        updatedAt: nowIso,
+      }, { clearCommentDraft: true })
+    }
     try {
-      const res = await api("ticket", { action: "comment", id: commentForm.dataset.addCommentForm, body })
-      input.value = ""
-      if (res?.ticket) {
-        applyTicketPatch(res.ticket, { clearCommentDraft: true })
-        await load({ silent: true, preserve: true, refreshDetail: false })
-      } else {
+      const res = await api("ticket", { action: "comment", id, body })
+      if (res?.ticket && currentTicket?.id === id) {
+        if (myMutation === ticketMutation) {
+          applyTicketPatch(res.ticket)
+          await load({ silent: true, preserve: true, refreshDetail: false })
+        } else if (res.comment) {
+          const patched = (currentTicket.comments ?? []).map(c => c.id === tempId ? res.comment : c)
+          applyTicketPatch({ id, comments: patched })
+        }
+      } else if (myMutation === ticketMutation) {
         await load({ silent: true, preserve: true, refreshDetail: true, clearCommentDraft: true })
       }
     } catch (error) {
+      if (myMutation === ticketMutation) {
+        restoreTicketSnapshot(snap)
+        const box = el("detail").querySelector("[data-add-comment-form] textarea")
+        if (box && !box.value) box.value = body
+      } else {
+        void load({ silent: true, preserve: true, refreshDetail: true })
+      }
       problem(error)
-    } finally {
-      if (submitBtn) submitBtn.disabled = false
     }
     return
   }
@@ -2290,14 +2447,50 @@ el("detail").addEventListener("submit", async event => {
   if (!form) return
   event.preventDefault()
   const input = form.querySelector("input")
+  const id = form.dataset.addTagForm
   const value = input.value.trim()
   if (!value) return
-  ticketMutation++
+  const myMutation = ++ticketMutation
+  const snap = captureTicketSnapshot()
+  input.value = ""
+  if (currentTicket && currentTicket.id === id) {
+    const existing = currentTicket.tags ?? (currentTicket.labels ?? []).map(label => ({
+      name: label, color: "slate", source: "linear",
+    }))
+    if (!existing.some(t => t.name.toLowerCase() === value.toLowerCase())) {
+      const known = tags.find(t => t.name.toLowerCase() === value.toLowerCase())
+      const nextTags = [...existing, {
+        name: known?.name ?? value,
+        color: known?.color ?? "slate",
+        source: "custom",
+      }].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
+      applyTicketPatch({ id, tags: nextTags }, { clearTagDraft: true })
+    }
+  }
   try {
-    await api("ticket", { action: "add-tag", id: form.dataset.addTagForm, tag: value })
-    input.value = ""
-    await load({ silent: true, preserve: true, refreshDetail: true, clearTagDraft: true })
-  } catch (error) { problem(error) }
+    const res = await api("ticket", { action: "add-tag", id, tag: value })
+    if (myMutation === ticketMutation) {
+      if (res?.tag && currentTicket?.id === id) {
+        const currentTags = currentTicket.tags ?? []
+        const updatedTags = currentTags.map(t =>
+          t.name.toLowerCase() === value.toLowerCase()
+            ? { ...t, name: res.tag, color: res.color || t.color }
+            : t,
+        )
+        applyTicketPatch({ id, tags: updatedTags })
+      }
+      await load({ silent: true, preserve: true, refreshDetail: false })
+    }
+  } catch (error) {
+    if (myMutation === ticketMutation) {
+      restoreTicketSnapshot(snap)
+      const box = el("detail").querySelector("[data-add-tag-form] input")
+      if (box && !box.value) box.value = value
+    } else {
+      void load({ silent: true, preserve: true, refreshDetail: true })
+    }
+    problem(error)
+  }
 })
 
 el("detail").addEventListener("change", async event => {

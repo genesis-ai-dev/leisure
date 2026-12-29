@@ -409,4 +409,58 @@ describe("Automatic ticket cluster analysis", () => {
       cleanup(dir)
     }
   })
+
+  it("defers cluster sync via waitUntil on hosted dashboard writes and skips it for status/priority/assignee changes", async () => {
+    const hosted = fixture(themedSampleSet())
+    hosted.gate.status = 200
+    let cookie = ""
+    const backgroundTasks = []
+    const ctx = { waitUntil: p => backgroundTasks.push(p) }
+    const post = async (path, body = {}) => {
+      const res = await dashboard(new Request(site + path, {
+        method: "POST",
+        headers: {
+          Origin: site,
+          "Content-Type": "application/json",
+          "Sec-Fetch-Site": "same-origin",
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      }), hosted.env, {}, ctx)
+      const setCookie = res.headers.get("Set-Cookie")
+      if (setCookie) cookie = setCookie.split(";")[0]
+      return res
+    }
+    try {
+      expect((await post("/login", { username: "qa", password: "synthetic" })).status).toBe(200)
+      const initial = await (await post("/list", {})).json()
+      expect(initial.clusters).toHaveLength(3)
+      expect(initial.currentUser).toBeTruthy()
+      const initialUpdatedAt = initial.clusterMeta.updatedAt
+
+      // Status, priority, and assignee updates should not schedule cluster recomputation at all
+      expect((await post("/ticket", { action: "update", id: "AQU-1", status: "Done" })).status).toBe(200)
+      expect((await post("/ticket", { action: "update", id: "AQU-1", priority: 1 })).status).toBe(200)
+      expect((await post("/ticket", { action: "update", id: "AQU-1", assignee: "Tim" })).status).toBe(200)
+      expect(backgroundTasks).toHaveLength(0)
+
+      // Follow-up /list with includeFirstTicket: false skips firstTicket and does not synchronously recompute clusters
+      const afterStatus = await (await post("/list", { includeFirstTicket: false })).json()
+      expect(afterStatus.firstTicket).toBeUndefined()
+      expect(afterStatus.clusterMeta.updatedAt).toBe(initialUpdatedAt)
+
+      // Archiving and commenting schedule cluster sync in ctx.waitUntil without blocking the response
+      expect((await post("/ticket", { action: "update", id: "AQU-4", archived: true })).status).toBe(200)
+      expect(backgroundTasks).toHaveLength(1)
+      expect((await post("/ticket", { action: "comment", id: "AQU-1", body: "Fast comment" })).status).toBe(200)
+      expect(backgroundTasks).toHaveLength(2)
+
+      // Wait for background cluster sync to finish and verify AQU-4 was removed from active clusters
+      await Promise.all(backgroundTasks)
+      const afterBg = await (await post("/list", { includeFirstTicket: false })).json()
+      expect(afterBg.clusterMeta.clusteredCount).toBe(5)
+    } finally {
+      hosted.close()
+    }
+  })
 })

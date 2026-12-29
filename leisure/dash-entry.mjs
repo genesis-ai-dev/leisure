@@ -4,8 +4,8 @@ import { dashboard } from "./dash.mjs"
 import { rolloverExpiredCycles } from "./organize.mjs"
 
 export default {
-  fetch(request, env) {
-    return dashboard(request, env, links)
+  fetch(request, env, ctx) {
+    return dashboard(request, env, links, ctx)
   },
   async scheduled(_event, env) {
     await rolloverExpiredCycles(env.DB)
