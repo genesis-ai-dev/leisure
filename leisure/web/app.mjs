@@ -576,6 +576,7 @@ function syncListFooter() {
 function refreshInboxFilterMenu() {
   renderInboxFilterMenu({
     heading: el("heading")?.textContent || lane,
+    statuses, lanes: lastLanes, lane,
     people, cycles, folders, clusters, tags, unclusteredCount,
     assignee: assigneeFilter, priority: priorityFilter,
     folderId, cycleId, clusterId, selectedTags, tagMode,
@@ -591,6 +592,7 @@ function closeInboxFilterMenu() {
 }
 
 function clearAllFilters() {
+  lane = "All tickets"
   cycleId = ""
   folderId = ""
   clusterId = ""
@@ -1092,7 +1094,7 @@ function clear() {
   renderTags([], [])
   renderClusters([], "", 0)
   renderContextBar({ cycle: null, folder: null, cluster: null, clusterId: "", tag: null, person: null, editable: false, cycleCount: 0 })
-  renderFilterBar({ cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, priority: "", selectedTags: [], tagMode })
+  renderFilterBar({ lane, cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, priority: "", selectedTags: [], tagMode })
   refreshInboxFilterMenu()
   renderList([], null, { statuses, people })
   renderDetail(null)
@@ -1176,6 +1178,7 @@ function adjustLaneCounts(prevTicket, nextTicket) {
     return d ? { ...item, count: Math.max(0, Number(item.count ?? 0) + d) } : item
   })
   renderLanes(lastLanes, lane, statuses)
+  if (!el("inbox-filter-menu")?.hidden) refreshInboxFilterMenu()
 }
 
 function applyTicketPatch(updated, options = {}) {
@@ -1389,7 +1392,7 @@ async function load({
         tag: activeTag, person: activePerson, editable, cycleCount: cycles.length,
       })
       renderFilterBar({
-        cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
+        lane, cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
         cycleId, folderId, clusterId,
         assignee: assigneeFilter, person: activePerson, priority: priorityFilter,
         selectedTags, tagMode,
@@ -1813,6 +1816,12 @@ el("inbox-filter-btn").onclick = () => {
   }
 }
 el("inbox-filter-reset").onclick = () => clearAllFilters()
+el("filter-status").onchange = event => {
+  lane = event.target.value || "All tickets"
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
 el("filter-priority").onchange = event => {
   priorityFilter = event.target.value
   loadedQuery = undefined
@@ -2013,6 +2022,11 @@ el("context-bar").onclick = async event => {
 }
 
 el("filter-bar").onclick = event => {
+  if (event.target.closest("[data-clear-status]")) {
+    lane = "All tickets"
+    loadedQuery = undefined
+    return void load({ navigate: true })
+  }
   if (event.target.closest("[data-clear-priority]")) {
     priorityFilter = ""
     return void load({ navigate: true })

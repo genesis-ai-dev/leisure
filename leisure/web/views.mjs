@@ -1283,17 +1283,23 @@ export function renderManagePanel({
 }
 
 export function renderFilterBar({
-  cycle, folder, cluster = null, cycleId, folderId, clusterId = "",
+  lane = "All tickets", cycle, folder, cluster = null, cycleId, folderId, clusterId = "",
   assignee = "", person = null, priority = "", selectedTags, tagMode,
 }) {
   const bar = document.getElementById("filter-bar")
-  const hasFilters = !!(cycleId || folderId || clusterId || assignee || priority !== "" || selectedTags.length)
+  const hasLane = Boolean(lane && lane !== "All tickets")
+  const hasFilters = !!(hasLane || cycleId || folderId || clusterId || assignee || priority !== "" || selectedTags.length)
   bar.hidden = !hasFilters
   if (!hasFilters) {
     bar.replaceChildren()
     return
   }
   const nodes = []
+  if (hasLane) {
+    const chip = el("button", "filter-chip", `Status: ${lane} ×`)
+    chip.dataset.clearStatus = "true"
+    nodes.push(chip)
+  }
   if (priority !== "") {
     const label = PRIORITIES[Number(priority)] ?? priority
     const chip = el("button", "filter-chip", `Priority: ${label} ×`)
@@ -1340,11 +1346,14 @@ export function renderFilterBar({
 
 export function renderInboxFilterMenu({
   heading = "Tickets",
+  statuses = [], lanes = [], lane = "All tickets",
   people = [], cycles = [], folders = [], clusters = [], tags = [], unclusteredCount = 0,
   assignee = "", priority = "", folderId = "", cycleId = "", clusterId = "",
   selectedTags = [], tagMode = "all", tagQuery = "",
 }) {
+  const hasLane = Boolean(lane && lane !== "All tickets")
   const activeCount =
+    (hasLane ? 1 : 0) +
     (priority !== "" ? 1 : 0) +
     (assignee ? 1 : 0) +
     (folderId ? 1 : 0) +
@@ -1364,6 +1373,32 @@ export function renderInboxFilterMenu({
   if (title) title.textContent = `Filter in ${heading || "Tickets"}`
   const reset = document.getElementById("inbox-filter-reset")
   if (reset) reset.hidden = activeCount === 0
+
+  const statusSel = document.getElementById("filter-status")
+  if (statusSel) {
+    const countByName = new Map(lanes.map(item => [item.name, item.count]))
+    const orderedStatuses = statuses.length ? statuses : DEFAULT_STATUSES
+    const known = new Set(orderedStatuses.map(s => s.name))
+    const extra = lanes.filter(
+      item => item.name !== "All tickets" && item.name !== "Archived" && !known.has(item.name),
+    )
+    const statusItems = [
+      { value: "All tickets", label: "Any status" },
+      ...orderedStatuses.map(s => {
+        const count = countByName.get(s.name) ?? s.count ?? 0
+        return { value: s.name, label: `${s.name} (${count})` }
+      }),
+      ...extra.map(item => ({ value: item.name, label: `${item.name} (${item.count ?? 0})` })),
+      { value: "Archived", label: `Archived (${countByName.get("Archived") ?? 0})` },
+    ]
+    statusSel.replaceChildren(...statusItems.map(opt => {
+      const node = document.createElement("option")
+      node.value = opt.value
+      node.textContent = opt.label
+      return node
+    }))
+    statusSel.value = statusItems.some(opt => opt.value === lane) ? lane : "All tickets"
+  }
 
   const prioSel = document.getElementById("filter-priority")
   if (prioSel) prioSel.value = priority
