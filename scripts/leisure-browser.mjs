@@ -69,6 +69,11 @@ try {
   }
   await expect(page.locator(".brand")).toContainText("DONKET")
   await expect(page.locator(".brand svg.donket-mascot")).toBeVisible()
+  const dashboardLink = page.locator("header.top").getByRole("link", { name: "Dashboard" })
+  await expect(dashboardLink).toBeVisible()
+  await expect(dashboardLink).toHaveAttribute("href", "https://dashboard.aquilla.app")
+  await expect(dashboardLink).toHaveAttribute("target", "_blank")
+  await expect(dashboardLink).toHaveAttribute("rel", "noopener noreferrer")
   await expect(page).toHaveTitle("Leisure · Team tickets")
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
   await expect(detail.getByRole("link", { name: "Open in Linear" })).toHaveCount(0)

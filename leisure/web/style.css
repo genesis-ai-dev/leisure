@@ -71,6 +71,20 @@ dialog.hosted { --donket-cutout: #ffffff }
 #search { min-width: 0; flex: 1; color: var(--ink); outline: none }
 #search::placeholder { color: var(--muted) }
 .sync { justify-content: end; padding: 0 22px 0 8px; color: var(--muted); font-size: 12px; gap: 10px }
+.header-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid #d7deda; background: white; color: var(--ink);
+  font-size: 12px; font-weight: 550; white-space: nowrap; text-decoration: none;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.header-link svg { width: 14px; height: 14px; stroke-width: 1.75; color: var(--muted); transition: color .12s ease }
+.header-link .external-icon { width: 13px; height: 13px; opacity: .75 }
+.header-link:hover {
+  background: var(--mint); border-color: #c3dfd2; color: var(--pine); text-decoration: none;
+}
+.header-link:hover svg { color: var(--pine) }
+.header-link:hover .external-icon { opacity: 1 }
 .pane-toggles { display: inline-flex; align-items: center; gap: 4px }
 .pane-toggle {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -1200,6 +1214,7 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
   #search, dialog input, dialog select { font-size: 16px }
   .search kbd, .team, .reader, .pane-toggles, .pane-resizer { display: none }
   .sync { padding: 0; flex-wrap: wrap; font-size: 11px; gap: 2px 5px }
+  .header-link { height: 28px; padding: 0 8px; font-size: 12px }
   .readonly { border: 0; padding: 0 }
   #workspace { display: flex; flex-direction: column }
   .rail, .inbox { border-right: 0 }
