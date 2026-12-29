@@ -15,7 +15,8 @@ const dir = mkdtempSync(join(tmpdir(), "leisure-browser-"))
 process.env.LEISURE_DECISIONS_DIR = dir
 writeFileSync(join(dir, "0021-example.md"), "# 0021 Example decision\nAQU-101\n")
 const local = openLedger(dir, true)
-const rows = Array.from({ length: 54 }, (_, n) => sample(n + 1))
+const rows = Array.from({ length: 54 }, (_, n) =>
+  n === 4 ? sample(n + 1, { updatedAt: "2026-11-01T09:00:00Z" }) : sample(n + 1))
 rows.push(sample(101, {
   title: "Review the example project", assignee: "Ada", project: "Editor",
   labels: ["LinearSync"],
@@ -129,6 +130,8 @@ try {
   // Header filter popover (within current lane/box) + sort controls
   await page.locator("#list-sort").selectOption("oldest")
   await expect(page.locator("#list button").first()).toHaveAttribute("data-id", "AQU-1")
+  await page.locator("#list-sort").selectOption("oldest_date")
+  await expect(page.locator("#list button").first()).toHaveAttribute("data-id", "AQU-5")
   await page.locator("#list-sort").selectOption("newest")
   await expect(page.locator("#list button").first()).toHaveAttribute("data-id", "AQU-101")
 
@@ -560,6 +563,52 @@ try {
   await expect(manageModal.locator("#manage-list .manage-item strong").nth(2)).toHaveText(targetStatus)
   await page.unroute("**/statuses")
   await manageModal.getByRole("button", { name: "Close" }).click()
+
+  // Verify "Dev Shaped Task" built-in status appears between Backlog and Todo
+  const sidebarLanes = await page.locator("#sidebar [data-lane] .lane-name").allTextContents()
+  expect(sidebarLanes).toContain("Dev Shaped Task")
+  expect(sidebarLanes.indexOf("Dev Shaped Task")).toBe(sidebarLanes.indexOf("Backlog") + 1)
+  expect(sidebarLanes.indexOf("Todo")).toBe(sidebarLanes.indexOf("Dev Shaped Task") + 1)
+
+  // Adjustable sidebar and ticket list widths via drag handles, keyboard, and double-click reset
+  const railBoxBefore = await page.locator("#rail").boundingBox()
+  const inboxBoxBefore = await page.locator("#inbox").boundingBox()
+  const railHandle = page.locator("#resize-rail")
+  const inboxHandle = page.locator("#resize-inbox")
+  const railHandleBox = await railHandle.boundingBox()
+  await page.mouse.move(railHandleBox.x + railHandleBox.width / 2, railHandleBox.y + 120)
+  await page.mouse.down()
+  await page.mouse.move(railHandleBox.x + railHandleBox.width / 2 + 80, railHandleBox.y + 120, { steps: 6 })
+  await page.mouse.up()
+  const railBoxAfter = await page.locator("#rail").boundingBox()
+  expect(railBoxAfter.width).toBeGreaterThan(railBoxBefore.width + 60)
+
+  const inboxHandleBox = await inboxHandle.boundingBox()
+  await page.mouse.move(inboxHandleBox.x + inboxHandleBox.width / 2, inboxHandleBox.y + 120)
+  await page.mouse.down()
+  await page.mouse.move(inboxHandleBox.x + inboxHandleBox.width / 2 + 90, inboxHandleBox.y + 120, { steps: 6 })
+  await page.mouse.up()
+  const inboxBoxAfter = await page.locator("#inbox").boundingBox()
+  expect(inboxBoxAfter.width).toBeGreaterThan(inboxBoxBefore.width + 70)
+  expect((await page.locator(".reader").boundingBox()).width).toBeGreaterThanOrEqual(320)
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true)
+
+  // Keyboard resize adjusts width and updates aria-valuenow
+  await inboxHandle.focus()
+  await page.keyboard.press("ArrowLeft")
+  const inboxBoxKey = await page.locator("#inbox").boundingBox()
+  expect(inboxBoxKey.width).toBeLessThan(inboxBoxAfter.width)
+
+  // Double-click resets both panels to default widths and clears stored overrides
+  await railHandle.dblclick()
+  await inboxHandle.dblclick()
+  const railBoxReset = await page.locator("#rail").boundingBox()
+  const inboxBoxReset = await page.locator("#inbox").boundingBox()
+  expect(Math.abs(railBoxReset.width - railBoxBefore.width)).toBeLessThanOrEqual(2)
+  expect(Math.abs(inboxBoxReset.width - inboxBoxBefore.width)).toBeLessThanOrEqual(2)
+  expect(await page.evaluate(() => [
+    localStorage.getItem("donket:railWidth"), localStorage.getItem("donket:inboxWidth"),
+  ])).toEqual([null, null])
 
   // Collapsible sidebar and ticket list panes for near-fullscreen ticket viewing
   const baseReaderWidth = (await page.locator(".reader").boundingBox()).width

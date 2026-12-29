@@ -63,7 +63,7 @@ Available MCP tools:
 | `upload_attachment` | Attach a screenshot or file to a ticket (`issueId`, `filePath` or `dataBase64` + `filename`). |
 | `delete_attachment` | Delete a file attachment by ID (`id`, optional `issueId`). |
 | `delete_issue` | Delete a native Leisure ticket (historical archive rows must be archived or canceled instead). |
-| `get_next_issue` | Preview the live `Todo` pickup queue (skips `HITL` and blocked tickets). Claims nothing. |
+| `get_next_issue` | Preview the live `Todo` pickup queue (unattempted `HITL` tickets get one attempt; skips previously attempted `HITL`, walk-failure, and blocked tickets). Claims nothing. |
 | `claim_issue` | Take a `Todo` ticket: `Todo` → `Dispatched` in one guarded write. Omit `id` to take the head of the queue. |
 | `list_issue_statuses` | List valid workflow statuses. |
 | `list_issue_labels` | List unified labels/tags with counts. |
@@ -98,7 +98,9 @@ aq attachment list AQU-123 --json
 
 Take a `Todo` ticket with `claim_issue` (`aq claim`, `POST /v1/queue/claim`), not by
 setting its status to `Dispatched`. A claim succeeds only while the ticket is still
-`Todo`, is not `HITL` and is not blocked, so when two agents go for the same ticket
+`Todo`, is not blocked, is not a walk-failure ticket, and (if tagged `HITL`) has not
+already been attempted once (`stateHistory` has no `Dispatched` / `In Progress` / `Fixed` /
+`Ready for QA` entry), so when two agents go for the same ticket
 exactly one gets it and the other is told it is taken. The existing assignee is kept;
 `assignee` is used only when the ticket has none.
 

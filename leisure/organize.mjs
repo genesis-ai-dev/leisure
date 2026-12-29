@@ -1239,7 +1239,7 @@ export function filterAndPage(items, org, {
   if (typeof clusterId !== "string" || clusterId.length > 100) throw orgError("Invalid cluster filter")
   if (typeof assignee !== "string" || assignee.length > 100) throw orgError("Invalid assignee filter")
   if (!["all", "any"].includes(tagMode)) throw orgError("Invalid tag filter mode")
-  if (!["newest", "oldest", "updated", "priority"].includes(sort)) throw orgError("Invalid sort order")
+  if (!["newest", "oldest", "updated", "oldest_date", "priority"].includes(sort)) throw orgError("Invalid sort order")
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw orgError("Invalid page limit")
   const priorityFilter = parsePriorityFilter(priority)
   const tagKeys = normalizeTagFilter(tags)
@@ -1372,6 +1372,12 @@ export function filterAndPage(items, org, {
   } else if (sort === "updated") {
     matched.sort((a, b) =>
       (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || b.number - a.number)
+  } else if (sort === "oldest_date") {
+    const ts = raw => {
+      const n = Date.parse(raw)
+      return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY
+    }
+    matched.sort((a, b) => ts(a.updatedAt) - ts(b.updatedAt) || a.number - b.number)
   } else if (sort === "priority") {
     const rank = raw => {
       const n = normalizePriorityNum(raw)

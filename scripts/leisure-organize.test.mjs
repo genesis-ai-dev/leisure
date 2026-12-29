@@ -479,8 +479,15 @@ describe("Cycles, Folders and Unified Tags", () => {
 
       // Built-in defaults are active before customization
       const initial = await listStatuses(db)
-      expect(initial.map(s => s.name)).toContain("Todo")
-      expect(initial.map(s => s.name)).toContain("Done")
+      const initialNames = initial.map(s => s.name)
+      expect(initialNames).toContain("Todo")
+      expect(initialNames).toContain("Done")
+      expect(initialNames).toContain("Dev Shaped Task")
+      expect(initialNames.indexOf("Dev Shaped Task")).toBe(initialNames.indexOf("Backlog") + 1)
+      expect(initialNames.indexOf("Todo")).toBe(initialNames.indexOf("Dev Shaped Task") + 1)
+      expect(initial.find(s => s.name === "Dev Shaped Task")).toMatchObject({
+        category: "todo", color: "indigo",
+      })
 
       // Reserved names rejected
       await expect(createStatus(db, { name: "Archived" })).rejects.toThrow(/reserved/i)
@@ -653,10 +660,45 @@ describe("Cycles, Folders and Unified Tags", () => {
       const oldestFirst = await (await call("/list", { sort: "oldest", limit: 1 })).json()
       expect(oldestFirst.total).toBe(2)
       expect(oldestFirst.rows.map(r => r.id)).toEqual(["AQU-10"])
+      const oldestDateFirst = await (await call("/list", { sort: "oldest_date" })).json()
+      expect(oldestDateFirst.rows.map(r => r.id)).toEqual(["AQU-10", pHigh.id])
+      const newestDateFirst = await (await call("/list", { sort: "updated" })).json()
+      expect(newestDateFirst.rows.map(r => r.id)).toEqual([pHigh.id, "AQU-10"])
       const byPriority = await (await call("/list", { sort: "priority" })).json()
       expect(byPriority.rows.map(r => r.id)).toEqual([pHigh.id, "AQU-10"])
     } finally {
       hosted.close()
     }
+  })
+
+  it("sorts by oldest date independently of ticket number", () => {
+    const emptyOrg = {
+      statuses: [],
+      cycles: [],
+      folders: [],
+      tags: [],
+      people: [],
+      clusters: [],
+      ticketCycle: new Map(),
+      ticketFolder: new Map(),
+      ticketTags: new Map(),
+      ticketCluster: new Map(),
+      tagByKey: new Map(),
+      personByKey: new Map(),
+    }
+    const items = [
+      { number: 100, uuid: "u-100", status: "Triage", archived: 0, updatedAt: "2026-10-01T12:00:00Z" },
+      { number: 105, uuid: "u-105", status: "Triage", archived: 0, updatedAt: "2026-07-15T08:00:00Z" },
+      { number: 102, uuid: "u-102", status: "Triage", archived: 0, updatedAt: "2026-07-15T08:00:00Z" },
+      { number: 101, uuid: "u-101", status: "Triage", archived: 0, updatedAt: null },
+    ]
+    const byOldestTicket = filterAndPage(items, emptyOrg, { sort: "oldest" })
+    expect(byOldestTicket.items.map(i => i.number)).toEqual([100, 101, 102, 105])
+
+    const byOldestDate = filterAndPage(items, emptyOrg, { sort: "oldest_date" })
+    expect(byOldestDate.items.map(i => i.number)).toEqual([102, 105, 100, 101])
+
+    const byNewestDate = filterAndPage(items, emptyOrg, { sort: "updated" })
+    expect(byNewestDate.items.map(i => i.number)).toEqual([100, 105, 102, 101])
   })
 })

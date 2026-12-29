@@ -2,6 +2,7 @@ import { encode, numberOf, reconcile, TEAM } from "./snapshot.mjs"
 import { fields } from "./connector.mjs"
 import { board, pickup, search, ticket } from "./local.mjs"
 import { unsigned } from "./uploads.mjs"
+import { pickupHold } from "./tickets.mjs"
 
 const changes = (expected, row) => Object.keys(expected)
   .filter(key => encode(expected[key]) !== encode(row?.[key]))
@@ -61,12 +62,9 @@ export function combine(index, rows, fresh, requested) {
 }
 
 // This is the Linear pickup contract expressed independently of aq next.
-// Treat live blockers, explicit HITL markers and failed walks as a veto.
+// Treat live blockers, failed walks, and previously attempted HITL markers as a veto.
 function linearPickup(todo) {
-  const eligible = todo.filter(i => !i.labels.some(s => /^HITL$/i.test(s.trim()))
-    && !/^\[HITL\]/i.test(i.title.trimStart())
-    && !/\[qa-walk-failure:pr-\d+\]/i.test([i.title, i.description].join("\n"))
-    && i.relations.blockedBy.length === 0)
+  const eligible = todo.filter(i => !pickupHold(i))
   const rank = i => Number(i.priority?.value ?? i.priority) || 99
   eligible.sort((a, b) => rank(a) - rank(b) || numberOf(a) - numberOf(b))
   return { eligible: eligible.length, next: eligible[0]?.id ?? null }

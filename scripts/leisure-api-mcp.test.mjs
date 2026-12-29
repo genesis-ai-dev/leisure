@@ -57,11 +57,18 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
   it("supports full ticket CRUD, promotion of snapshot tickets, filtering, queue, and org endpoints", async () => {
     const seed = [
       { ...sample(10), status: "Todo", labels: ["Bug", "Editor"], project: "Prototype Debugging", priority: { value: 2, name: "High" } },
-      { ...sample(11), status: "Todo", labels: ["HITL", "Editor"], project: "Editor V1", priority: { value: 1, name: "Urgent" } },
+      {
+        ...sample(11), status: "Todo", labels: ["HITL", "Editor"], project: "Editor V1", priority: { value: 1, name: "Urgent" },
+        stateHistory: [
+          { state: "Todo", startedAt: "2026-12-14T09:00:00Z", endedAt: "2026-12-14T10:00:00Z" },
+          { state: "Dispatched", startedAt: "2026-12-14T10:00:00Z", endedAt: "2026-12-14T11:00:00Z" },
+          { state: "Todo", startedAt: "2026-12-14T11:00:00Z" },
+        ],
+      },
     ]
     const { sqlite, client } = makeHarness(seed)
     try {
-      // Queue skips HITL AQU-11 and selects AQU-10
+      // Queue skips already-attempted HITL AQU-11 and selects AQU-10
       const q0 = await client.nextQueue()
       expect(q0.next).toBe("AQU-10")
       expect(q0.eligible).toBe(1)
@@ -117,7 +124,9 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       // Projects, tags, statuses, people, folders, cycles
       const { statuses } = await client.listStatuses()
       expect(statuses).toContain("Triage")
+      expect(statuses).toContain("Dev Shaped Task")
       expect(statuses).toContain("Awaiting Deployment")
+      expect(statuses.indexOf("Dev Shaped Task")).toBe(statuses.indexOf("Backlog") + 1)
       const customStatus = await client.statusAction({
         action: "create", name: "In Review", category: "in_progress", color: "indigo",
       })
@@ -242,12 +251,18 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
   })
 
   it("claims Todo work in one guarded write so two claimants never win the same ticket", async () => {
+    const attemptedHitlHistory = [
+      { state: "Todo", startedAt: "2026-12-14T09:00:00Z", endedAt: "2026-12-14T10:00:00Z" },
+      { state: "Dispatched", startedAt: "2026-12-14T10:00:00Z", endedAt: "2026-12-14T11:00:00Z" },
+      { state: "Todo", startedAt: "2026-12-14T11:00:00Z" },
+    ]
     const seed = [
       { ...sample(10), assignee: "Ada", priority: { value: 2, name: "High" } },
-      { ...sample(11), labels: ["HITL"], priority: { value: 1, name: "Urgent" } },
+      { ...sample(11), labels: ["HITL"], priority: { value: 1, name: "Urgent" }, stateHistory: attemptedHitlHistory },
       { ...sample(12), relations: { blockedBy: [{ id: "AQU-10" }] }, priority: { value: 1, name: "Urgent" } },
       { ...sample(13), priority: { value: 3, name: "Medium" } },
       { ...sample(14), priority: { value: 4, name: "Low" } },
+      { ...sample(15), labels: ["HITL"], priority: { value: 4, name: "Low" } },
     ]
     const { sqlite, client } = makeHarness(seed, { interleave: true })
     const handle = createMcpHandler(client)
@@ -260,7 +275,7 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       expect(first.ticket.stateHistory.at(-1).state).toBe("Dispatched")
       expect(first.ticket.comments.at(-1)).toMatchObject({ body: "Claimed by run 1.", author: "bot-tester" })
 
-      // A named ticket that is taken, held or blocked is refused and left untouched.
+      // A named ticket that is taken, previously attempted HITL, or blocked is refused and left untouched.
       await expect(client.claimNext({ id: "AQU-10" })).rejects.toThrow(/409.*Dispatched, not Todo/)
       await expect(client.claimNext({ id: "AQU-11" })).rejects.toThrow(/409.*held \(HITL\)/)
       await expect(client.claimNext({ id: "AQU-12" })).rejects.toThrow(/409.*held \(blocked\)/)
@@ -279,15 +294,18 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       expect(taken).toMatchObject({ status: "Dispatched", assignee: winner })
       expect(taken.stateHistory.filter(h => h.state === "Dispatched")).toHaveLength(1)
 
-      // Two claimants race for the queue head: each gets a different ticket or nothing.
+      // Two claimants race for the queue head: AQU-14 and unattempted HITL AQU-15 are both eligible.
       const queueRace = await Promise.all([client.claimNext(), client.claimNext()])
-      expect(queueRace.filter(r => r.claimed).map(r => r.ticket.id)).toEqual(["AQU-14"])
-      expect(queueRace.find(r => !r.claimed).reason).toMatch(/contended|only_held_issues_in_todo/)
+      expect(queueRace.filter(r => r.claimed).map(r => r.ticket.id).sort()).toEqual(["AQU-14", "AQU-15"])
 
-      // Nothing eligible is left: only the HITL and blocked tickets remain.
+      // Once AQU-15 (HITL) has been attempted and returned to Todo, it is held and not claimed again.
+      await client.updateIssue("AQU-15", { status: "Todo" })
+      await expect(client.claimNext({ id: "AQU-15" })).rejects.toThrow(/409.*held \(HITL\)/)
+
+      // Nothing eligible is left: only the attempted HITL and blocked tickets remain.
       const idle = await client.claimNext()
       expect(idle).toMatchObject({ claimed: false, reason: "only_held_issues_in_todo", eligible: 0 })
-      expect(idle.held.map(h => h.id).sort()).toEqual(["AQU-11", "AQU-12"])
+      expect(idle.held.map(h => h.id).sort()).toEqual(["AQU-11", "AQU-12", "AQU-15"])
 
       // The same through the MCP tool.
       const res = await handle({

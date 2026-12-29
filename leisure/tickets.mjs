@@ -956,14 +956,29 @@ export async function fetchTicketsByIndex(db, items) {
   ).filter(Boolean)
 }
 
+const ATTEMPTED_STATES = new Set(["dispatched", "in progress", "fixed", "ready for qa"])
+
+export function hasBeenAttempted(record) {
+  const history = Array.isArray(record?.stateHistory) ? record.stateHistory : []
+  return history.some(entry => {
+    const name = typeof entry?.state === "string" ? entry.state : entry?.state?.name
+    return ATTEMPTED_STATES.has(String(name ?? "").trim().toLowerCase())
+  })
+}
+
 // Why a Todo ticket is not agent work, or null when it is eligible. `tags` are the
 // ticket's Leisure tags; a mirrored ticket carries its labels in the payload instead.
+// HITL tickets in Todo get one initial agent attempt; once previously attempted (i.e.
+// entered Dispatched / In Progress / Fixed / Ready for QA), HITL holds them for a human.
+// Walk-failure tickets ([qa-walk-failure:pr-N]) are always held for the PR author.
 export function pickupHold(record, tags = []) {
+  if (/\[qa-walk-failure:pr-\d+\]/i.test((record.title ?? "") + "\n" + (record.description ?? ""))) {
+    return "HITL"
+  }
   const allLabels = [...(record.labels ?? []), ...tags]
-  const human = allLabels.some(l => String(l).trim().toUpperCase() === "HITL")
+  const hitl = allLabels.some(l => String(l).trim().toUpperCase() === "HITL")
     || /^\s*\[HITL\]/i.test(record.title ?? "")
-    || /\[qa-walk-failure:pr-\d+\]/i.test((record.title ?? "") + "\n" + (record.description ?? ""))
-  if (human) return "HITL"
+  if (hitl && hasBeenAttempted(record)) return "HITL"
   return (record.relations?.blockedBy?.length ?? 0) > 0 ? "blocked" : null
 }
 

@@ -169,8 +169,13 @@ describe("Leisure read-only mirror", () => {
     const dir = mkdtempSync(join(tmpdir(), "leisure-"))
     const db = openLedger(dir, true)
     try {
+      const attempted = [
+        { state: { name: "Dispatched" }, startedAt: "2026-12-14T08:00:00Z" },
+        { state: { name: "Todo" }, startedAt: "2026-12-14T09:00:00Z" },
+      ]
       const held = [
-        { labels: ["HITL"] }, { title: "[HITL] Example" },
+        { labels: ["HITL"], stateHistory: attempted },
+        { title: "[HITL] Example", stateHistory: attempted },
         { description: "[qa-walk-failure:pr-2]" },
         { relations: { blockedBy: [{ id: "AQU-1" }] } },
         { status: "Triage" }, { archivedAt: new Date().toISOString() },
@@ -178,9 +183,9 @@ describe("Leisure read-only mirror", () => {
       const first = snapshot(held)
       install(db, first)
       expect(pickup(db)).toMatchObject({ next: null, eligible: 0 })
-      const next = snapshot([...held, issue(8), issue(9, 1), issue(10, 1)])
+      const next = snapshot([...held, issue(8), issue(9, 1), issue(10, 1), { ...issue(11, 2), labels: ["HITL"] }])
       install(db, next, first.meta.digest)
-      expect(pickup(db)).toMatchObject({ next: "AQU-9", eligible: 3 })
+      expect(pickup(db)).toMatchObject({ next: "AQU-9", eligible: 4 })
       expect(audit(db).digest).toBe(next.meta.digest)
       expect(ticket(db, "AQU-9").status).toBe("Todo")
     } finally {

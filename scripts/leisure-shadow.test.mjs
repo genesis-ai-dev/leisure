@@ -56,6 +56,7 @@ describe("Leisure release comparisons", () => {
       live[23].status = "Awaiting Deployment"
       live.push(issue(150, 1))
       live.at(-1).labels = ["HITL"]
+      live.at(-1).stateHistory = [{ state: { name: "Dispatched" }, startedAt: "2026-12-14T08:00:00Z" }]
       const source = index(live)
       expect(() => select(source.slice(1), rows, 0)).toThrow(/AQU-1/)
       expect(() => select([...source, source[0]], rows, 0)).toThrow(/Invalid/)

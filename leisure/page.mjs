@@ -1,15 +1,16 @@
 export const DEFAULT_STATUSES = [
   { id: "default-triage", name: "Triage", category: "triage", color: "slate", position: 0 },
   { id: "default-backlog", name: "Backlog", category: "backlog", color: "slate", position: 1 },
-  { id: "default-todo", name: "Todo", category: "todo", color: "slate", position: 2 },
-  { id: "default-dispatched", name: "Dispatched", category: "in_progress", color: "amber", position: 3 },
-  { id: "default-fixed", name: "Fixed", category: "in_progress", color: "plum", position: 4 },
-  { id: "default-ready-for-qa", name: "Ready for QA", category: "in_progress", color: "plum", position: 5 },
-  { id: "default-awaiting-deployment", name: "Awaiting Deployment", category: "in_progress", color: "teal", position: 6 },
-  { id: "default-deployed", name: "Deployed", category: "done", color: "pine", position: 7 },
-  { id: "default-done", name: "Done", category: "done", color: "pine", position: 8 },
-  { id: "default-canceled", name: "Canceled", category: "canceled", color: "slate", position: 9 },
-  { id: "default-duplicate", name: "Duplicate", category: "canceled", color: "slate", position: 10 },
+  { id: "default-dev-shaped-task", name: "Dev Shaped Task", category: "todo", color: "indigo", position: 2 },
+  { id: "default-todo", name: "Todo", category: "todo", color: "slate", position: 3 },
+  { id: "default-dispatched", name: "Dispatched", category: "in_progress", color: "amber", position: 4 },
+  { id: "default-fixed", name: "Fixed", category: "in_progress", color: "plum", position: 5 },
+  { id: "default-ready-for-qa", name: "Ready for QA", category: "in_progress", color: "plum", position: 6 },
+  { id: "default-awaiting-deployment", name: "Awaiting Deployment", category: "in_progress", color: "teal", position: 7 },
+  { id: "default-deployed", name: "Deployed", category: "done", color: "pine", position: 8 },
+  { id: "default-done", name: "Done", category: "done", color: "pine", position: 9 },
+  { id: "default-canceled", name: "Canceled", category: "canceled", color: "slate", position: 10 },
+  { id: "default-duplicate", name: "Duplicate", category: "canceled", color: "slate", position: 11 },
 ]
 
 export const lanes = DEFAULT_STATUSES.map(s => s.name)

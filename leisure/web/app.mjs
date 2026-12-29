@@ -117,6 +117,20 @@ let personAvatarData = "", rolloverFromId = ""
 let manageTab = "cycles", manageFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
 let confirmDeleteAttachmentId = "", pendingTicketFiles = [], lightboxAttachment = null
 let hideRail = false, hideInbox = false, prevPaneState = { rail: false, inbox: false }
+const PANE_RESIZE = {
+  rail: {
+    min: 180, max: 460, cssVar: "--rail-width", elId: "rail", handleId: "resize-rail",
+    storageKey: "donket:railWidth",
+    defaultWidth: vw => Math.min(260, Math.max(216, vw * 0.18)),
+  },
+  inbox: {
+    min: 240, max: 720, cssVar: "--inbox-width", elId: "inbox", handleId: "resize-inbox",
+    storageKey: "donket:inboxWidth",
+    defaultWidth: vw => Math.min(430, Math.max(295, vw * 0.29)),
+  },
+}
+const MIN_READER_WIDTH = 320
+const paneWidths = { rail: null, inbox: null }
 let lastLanes = [], statusReorderPromise = null, statusReorderDirty = false
 let statusReorderRollback = null, statusReorderGen = 0, movedStatusId = "", movedStatusTimer
 const attachmentBlobUrls = new Map()
@@ -127,6 +141,210 @@ const ORG_BUTTON_IDS = [
   "new-cycle", "new-folder", "new-tag",
   "manage-cycles", "manage-folders", "manage-tags", "manage-clusters",
 ]
+
+function readStoredPaneWidth(pane) {
+  const cfg = PANE_RESIZE[pane]
+  try {
+    const raw = localStorage.getItem(cfg.storageKey)
+    if (raw == null || raw === "") return null
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed) || parsed <= 0) return null
+    return Math.round(Math.min(cfg.max, Math.max(cfg.min, parsed)))
+  } catch {
+    return null
+  }
+}
+
+function writeStoredPaneWidth(pane, width) {
+  const cfg = PANE_RESIZE[pane]
+  try {
+    if (width == null) localStorage.removeItem(cfg.storageKey)
+    else localStorage.setItem(cfg.storageKey, String(Math.round(width)))
+  } catch { /* ignore storage restrictions */ }
+}
+
+function paneWidthMax(pane) {
+  const cfg = PANE_RESIZE[pane]
+  const vw = window.innerWidth
+  const other = pane === "rail"
+    ? (hideInbox ? 0 : (paneWidths.inbox ?? PANE_RESIZE.inbox.defaultWidth(vw)))
+    : (hideRail ? 0 : (paneWidths.rail ?? PANE_RESIZE.rail.defaultWidth(vw)))
+  const available = Math.floor(vw - MIN_READER_WIDTH - other)
+  return Math.max(cfg.min, Math.min(cfg.max, available))
+}
+
+function clampPaneWidth(pane, width) {
+  const cfg = PANE_RESIZE[pane]
+  return Math.round(Math.min(paneWidthMax(pane), Math.max(cfg.min, width)))
+}
+
+function syncPaneResizerAria() {
+  for (const pane of ["rail", "inbox"]) {
+    const cfg = PANE_RESIZE[pane]
+    const handle = el(cfg.handleId)
+    const target = el(cfg.elId)
+    if (!handle) continue
+    handle.setAttribute("aria-valuemin", String(cfg.min))
+    handle.setAttribute("aria-valuemax", String(paneWidthMax(pane)))
+    const current = target ? Math.round(target.getBoundingClientRect().width) : 0
+    if (current > 0) handle.setAttribute("aria-valuenow", String(current))
+    else handle.removeAttribute("aria-valuenow")
+  }
+}
+
+function applyPaneWidths() {
+  const rootStyle = document.documentElement.style
+  const vw = window.innerWidth
+  if (vw <= 800) {
+    rootStyle.removeProperty(PANE_RESIZE.rail.cssVar)
+    rootStyle.removeProperty(PANE_RESIZE.inbox.cssVar)
+    syncPaneResizerAria()
+    return
+  }
+  const budget = Math.max(0, Math.floor(vw - MIN_READER_WIDTH))
+  let effRail = paneWidths.rail != null
+    ? Math.min(PANE_RESIZE.rail.max, Math.max(PANE_RESIZE.rail.min, paneWidths.rail))
+    : null
+  let effInbox = paneWidths.inbox != null
+    ? Math.min(PANE_RESIZE.inbox.max, Math.max(PANE_RESIZE.inbox.min, paneWidths.inbox))
+    : null
+
+  if (!hideRail && !hideInbox && (effRail != null || effInbox != null)) {
+    const railVal = effRail ?? PANE_RESIZE.rail.defaultWidth(vw)
+    const inboxVal = effInbox ?? PANE_RESIZE.inbox.defaultWidth(vw)
+    let excess = Math.ceil(railVal + inboxVal - budget)
+    if (excess > 0 && effInbox != null) {
+      const shrink = Math.min(excess, Math.max(0, effInbox - PANE_RESIZE.inbox.min))
+      effInbox -= shrink
+      excess -= shrink
+    }
+    if (excess > 0 && effRail != null) {
+      effRail -= Math.min(excess, Math.max(0, effRail - PANE_RESIZE.rail.min))
+    }
+  } else {
+    if (!hideRail && effRail != null) {
+      effRail = Math.max(PANE_RESIZE.rail.min, Math.min(effRail, budget))
+    }
+    if (!hideInbox && effInbox != null) {
+      effInbox = Math.max(PANE_RESIZE.inbox.min, Math.min(effInbox, budget))
+    }
+  }
+
+  if (effRail != null) rootStyle.setProperty(PANE_RESIZE.rail.cssVar, `${Math.round(effRail)}px`)
+  else rootStyle.removeProperty(PANE_RESIZE.rail.cssVar)
+  if (effInbox != null) rootStyle.setProperty(PANE_RESIZE.inbox.cssVar, `${Math.round(effInbox)}px`)
+  else rootStyle.removeProperty(PANE_RESIZE.inbox.cssVar)
+  syncPaneResizerAria()
+}
+
+function resetPaneWidth(pane) {
+  paneWidths[pane] = null
+  writeStoredPaneWidth(pane, null)
+  applyPaneWidths()
+}
+
+function setupPaneResizer(pane) {
+  const cfg = PANE_RESIZE[pane]
+  const handle = el(cfg.handleId)
+  const target = el(cfg.elId)
+  if (!handle || !target) return
+
+  let dragging = false
+  let activePointerId = null
+  let startX = 0
+  let startWidth = 0
+  let moved = false
+
+  const stopDrag = ({ persist = true } = {}) => {
+    if (!dragging) return
+    dragging = false
+    handle.classList.remove("is-dragging")
+    document.body.classList.remove("is-resizing-pane")
+    if (activePointerId != null && handle.hasPointerCapture?.(activePointerId)) {
+      try { handle.releasePointerCapture(activePointerId) } catch { /* ignore */ }
+    }
+    activePointerId = null
+    if (persist && moved && paneWidths[pane] != null) {
+      writeStoredPaneWidth(pane, paneWidths[pane])
+    }
+    syncPaneResizerAria()
+  }
+
+  handle.addEventListener("pointerdown", event => {
+    if (window.innerWidth <= 800) return
+    if (event.pointerType === "mouse" && event.button !== 0) return
+    event.preventDefault()
+    dragging = true
+    moved = false
+    activePointerId = event.pointerId
+    startX = event.clientX
+    startWidth = target.getBoundingClientRect().width
+    handle.classList.add("is-dragging")
+    document.body.classList.add("is-resizing-pane")
+    try { handle.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+  })
+
+  handle.addEventListener("pointermove", event => {
+    if (!dragging || event.pointerId !== activePointerId) return
+    const delta = event.clientX - startX
+    if (Math.abs(delta) >= 1) moved = true
+    paneWidths[pane] = clampPaneWidth(pane, startWidth + delta)
+    applyPaneWidths()
+  })
+
+  handle.addEventListener("pointerup", event => {
+    if (event.pointerId !== activePointerId) return
+    stopDrag({ persist: true })
+  })
+
+  handle.addEventListener("pointercancel", event => {
+    if (event.pointerId !== activePointerId) return
+    stopDrag({ persist: true })
+  })
+
+  handle.addEventListener("lostpointercapture", () => {
+    stopDrag({ persist: true })
+  })
+
+  handle.addEventListener("dblclick", event => {
+    event.preventDefault()
+    resetPaneWidth(pane)
+  })
+
+  handle.addEventListener("keydown", event => {
+    if (window.innerWidth <= 800) return
+    const step = event.shiftKey ? 48 : 16
+    const current = target.getBoundingClientRect().width
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault()
+      const delta = event.key === "ArrowLeft" ? -step : step
+      paneWidths[pane] = clampPaneWidth(pane, current + delta)
+      applyPaneWidths()
+      writeStoredPaneWidth(pane, paneWidths[pane])
+    } else if (event.key === "Home") {
+      event.preventDefault()
+      paneWidths[pane] = cfg.min
+      applyPaneWidths()
+      writeStoredPaneWidth(pane, paneWidths[pane])
+    } else if (event.key === "End") {
+      event.preventDefault()
+      paneWidths[pane] = paneWidthMax(pane)
+      applyPaneWidths()
+      writeStoredPaneWidth(pane, paneWidths[pane])
+    } else if (event.key === "0" || event.key === "Enter") {
+      event.preventDefault()
+      resetPaneWidth(pane)
+    }
+  })
+}
+
+function initPaneResizers() {
+  paneWidths.rail = readStoredPaneWidth("rail")
+  paneWidths.inbox = readStoredPaneWidth("inbox")
+  setupPaneResizer("rail")
+  setupPaneResizer("inbox")
+  window.addEventListener("resize", applyPaneWidths)
+}
 
 function syncPaneLayout() {
   document.body.dataset.hideRail = String(hideRail)
@@ -153,6 +371,7 @@ function syncPaneLayout() {
     focusBtn.setAttribute("aria-label", label)
     focusBtn.title = `${label} (F)`
   }
+  applyPaneWidths()
 }
 
 function toggleRailPane() {
@@ -2827,5 +3046,6 @@ if (hosted) {
     if (event.persisted && !dialog.open) void load()
   })
 }
+initPaneResizers()
 syncPaneLayout()
 void load()

@@ -59,7 +59,7 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   aq tags                  List all tags/labels
   aq tag <action> ...      add, remove, create, rename, update, delete
   --remote / --local       Force remote Worker API or local SQLite ledger (default: remote when token is configured)
-  --status / --state <s>   Ticket status (e.g. Triage, Backlog, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled)
+  --status / --state <s>   Ticket status (e.g. Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled)
   --priority <0-4|name>    Ticket priority (None, Urgent, High, Medium, Low)
   --assignee <name>        Ticket assignee (or --unassign to clear)
   --project <name>         Ticket project

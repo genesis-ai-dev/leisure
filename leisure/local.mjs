@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { encode, numberOf, schema, snapshot, summary } from "./snapshot.mjs"
+import { pickupHold } from "./tickets.mjs"
 
 export const home = process.env.LEISURE_HOME || join(homedir(), ".local/share/leisure-example")
 export { origin }
@@ -138,12 +139,9 @@ export function pickup(db) {
   const todo = board(db, "Todo", -1)
   const held = [], candidates = []
   for (const i of todo) {
-    const human = i.labels.some(l => l.trim().toUpperCase() === "HITL")
-      || /^\s*\[HITL\]/i.test(i.title)
-      || /\[qa-walk-failure:pr-\d+\]/i.test(i.title + "\n" + (i.description ?? ""))
-    if (human || i.relations.blockedBy.length) {
-      held.push({ id: i.id, reason: human ? "HITL" : "blocked" })
-    } else candidates.push(i)
+    const reason = pickupHold(i)
+    if (reason) held.push({ id: i.id, reason })
+    else candidates.push(i)
   }
   const rank = i => Number(i.priority?.value ?? i.priority) || 99
   candidates.sort((a,b) => rank(a) - rank(b) || numberOf(a) - numberOf(b))

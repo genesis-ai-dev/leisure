@@ -508,6 +508,9 @@
         </section>
       </div>
       <button id="account">Sign in</button>
+      <div id="resize-rail" class="pane-resizer" role="separator" aria-orientation="vertical"
+        aria-label="Resize sidebar" aria-controls="rail" tabindex="0"
+        title="Drag to resize sidebar (double-click to reset)"></div>
     </div>
     <section id="inbox" class="inbox" aria-labelledby="heading">
       <div class="list-head">
@@ -591,9 +594,10 @@
         <label class="sort-select-wrap">
           <span class="sr-only">Sort tickets</span>
           <select id="list-sort" aria-label="Sort tickets">
-            <option value="newest">Newest</option>
-            <option value="oldest">Oldest</option>
-            <option value="updated">Updated</option>
+            <option value="newest">Newest ticket</option>
+            <option value="oldest">Oldest ticket</option>
+            <option value="updated">Newest date</option>
+            <option value="oldest_date">Oldest date</option>
             <option value="priority">Priority</option>
           </select>
           <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
@@ -616,6 +620,9 @@
         <div id="list-sentinel" class="list-sentinel" aria-hidden="true" hidden></div>
         <div id="list-footer" class="list-footer" role="status" aria-live="polite" hidden></div>
       </div>
+      <div id="resize-inbox" class="pane-resizer" role="separator" aria-orientation="vertical"
+        aria-label="Resize ticket list" aria-controls="inbox" tabindex="0"
+        title="Drag to resize ticket list (double-click to reset)"></div>
     </section>
     <article class="reader" aria-label="Ticket">
       <button id="back">

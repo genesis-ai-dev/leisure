@@ -26,7 +26,7 @@ export const TOOLS = [
       type: "object",
       properties: {
         query: { type: "string", description: "Search terms or exact AQU-### ID" },
-        status: { type: "string", description: "Filter by status (Triage, Backlog, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate, Archived)" },
+        status: { type: "string", description: "Filter by status (Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate, Archived)" },
         state: { type: "string", description: "Alias for status" },
         project: { type: "string", description: "Filter by project name (exact, case-insensitive)" },
         assignee: { type: "string", description: "Filter by assignee name, or 'none' for unassigned" },
@@ -51,7 +51,7 @@ export const TOOLS = [
         id: { type: "string", description: "Existing ticket ID (AQU-###) or UUID to update; omit to create a new ticket" },
         title: { type: "string", description: "Ticket title (required when creating)" },
         description: { type: "string", description: "Markdown description" },
-        status: { type: "string", description: "Workflow status (e.g. Triage, Backlog, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate)" },
+        status: { type: "string", description: "Workflow status (e.g. Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate)" },
         state: { type: "string", description: "Alias for status" },
         priority: {
           oneOf: [{ type: "integer", minimum: 0, maximum: 4 }, { type: "string" }],
@@ -162,12 +162,12 @@ export const TOOLS = [
   },
   {
     name: "get_next_issue",
-    description: "Preview the live Todo pickup queue (excluding HITL and blocked tickets), sorted by priority and ticket number. A preview claims nothing: use claim_issue to take a ticket.",
+    description: "Preview the live Todo pickup queue (excluding previously attempted HITL, walk-failure, and blocked tickets), sorted by priority and ticket number. Unattempted HITL tickets in Todo get one initial agent attempt. A preview claims nothing: use claim_issue to take a ticket.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "claim_issue",
-    description: "Take a Todo ticket: moves it Todo -> Dispatched in one guarded write, so two agents can never both claim the same ticket. Without id it claims the head of the pickup queue. Returns {claimed: true, ticket}, or {claimed: false, reason} when nothing is eligible. With id it fails if that ticket is no longer Todo, is HITL, or is blocked. The existing assignee is kept.",
+    description: "Take a Todo ticket: moves it Todo -> Dispatched in one guarded write, so two agents can never both claim the same ticket. Without id it claims the head of the pickup queue. Returns {claimed: true, ticket}, or {claimed: false, reason} when nothing is eligible. With id it fails if that ticket is no longer Todo, is a previously attempted HITL ticket, is a walk-failure ticket, or is blocked. The existing assignee is kept.",
     inputSchema: {
       type: "object",
       properties: {
