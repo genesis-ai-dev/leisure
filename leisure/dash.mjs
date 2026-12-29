@@ -147,11 +147,12 @@ async function brief(db, { id, digest }, links) {
 }
 
 async function list(db, {
-  query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
+  query = "", lane = "All tickets", hideDone = false, cycleId = "", folderId = "", clusterId = "", assignee = "",
   priority = "", sort = "newest", tags = [], tagMode = "all", offset = 0, limit = 50, digest,
   includeFirstTicket = true,
 }, { keepSignedIn = false, token = "", email = "", username = "" } = {}, links = {}, ctx = null) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
+      typeof hideDone !== "boolean" ||
       !Number.isSafeInteger(offset) || offset < 0 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
       (offset > 0 && !digest)) return reply(400)
@@ -163,6 +164,7 @@ async function list(db, {
   const index = "SELECT number,uuid,status,archived,json_extract(payload,'$.assignee') AS assignee," +
     "json_extract(payload,'$.labels') AS labels," +
     "COALESCE(json_extract(payload,'$.priority.value'),json_extract(payload,'$.priority'),0) AS priority," +
+    "json_extract(payload,'$.createdAt') AS createdAt," +
     "json_extract(payload,'$.updatedAt') AS updatedAt FROM tickets WHERE " + published
   let lookup
   if (number) {
@@ -206,7 +208,7 @@ async function list(db, {
   let page, items
   try {
     ({ items, ...page } = filterAndPage(combined, org, {
-      lane, cycleId, folderId, clusterId, assignee, priority, sort, tags, tagMode, offset, limit,
+      lane, hideDone, cycleId, folderId, clusterId, assignee, priority, sort, tags, tagMode, offset, limit,
     }))
     delete page.numbers
   } catch (err) {
@@ -219,6 +221,7 @@ async function list(db, {
     linearNumbers.length ? db.prepare(`
       SELECT 'AQU-'||number AS id, uuid, status, json_extract(payload,'$.title') AS title,
         json_extract(payload,'$.archivedAt') AS archivedAt,
+        json_extract(payload,'$.createdAt') AS createdAt,
         json_extract(payload,'$.updatedAt') AS updatedAt,
         json_extract(payload,'$.assignee') AS assignee,
         json_extract(payload,'$.labels') AS labels

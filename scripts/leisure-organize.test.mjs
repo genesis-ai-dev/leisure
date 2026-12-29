@@ -655,6 +655,11 @@ describe("Cycles, Folders and Unified Tags", () => {
       const pHigh = await (await call("/ticket", {
         action: "create", title: "Urgent follow-up", priority: 1,
       })).json()
+      // Update AQU-10 after pHigh is created so AQU-10 has an older createdAt but a newer updatedAt
+      await new Promise(resolve => setTimeout(resolve, 5))
+      await call("/ticket", {
+        action: "comment", id: "AQU-10", body: "Follow-up after urgent ticket",
+      })
       const urgentOnly = await (await call("/list", { priority: "1" })).json()
       expect(urgentOnly.rows.map(r => r.id)).toEqual([pHigh.id])
       const oldestFirst = await (await call("/list", { sort: "oldest", limit: 1 })).json()
@@ -662,8 +667,11 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(oldestFirst.rows.map(r => r.id)).toEqual(["AQU-10"])
       const oldestDateFirst = await (await call("/list", { sort: "oldest_date" })).json()
       expect(oldestDateFirst.rows.map(r => r.id)).toEqual(["AQU-10", pHigh.id])
-      const newestDateFirst = await (await call("/list", { sort: "updated" })).json()
-      expect(newestDateFirst.rows.map(r => r.id)).toEqual([pHigh.id, "AQU-10"])
+      expect(oldestDateFirst.rows[0].createdAt).toBe("2026-12-14T09:00:00Z")
+      const newestCreatedFirst = await (await call("/list", { sort: "newest_date" })).json()
+      expect(newestCreatedFirst.rows.map(r => r.id)).toEqual([pHigh.id, "AQU-10"])
+      const updatedDateFirst = await (await call("/list", { sort: "updated" })).json()
+      expect(updatedDateFirst.rows.map(r => r.id)).toEqual(["AQU-10", pHigh.id])
       const byPriority = await (await call("/list", { sort: "priority" })).json()
       expect(byPriority.rows.map(r => r.id)).toEqual([pHigh.id, "AQU-10"])
     } finally {
@@ -671,7 +679,7 @@ describe("Cycles, Folders and Unified Tags", () => {
     }
   })
 
-  it("sorts by oldest date independently of ticket number", () => {
+  it("sorts by created date and updated date independently of ticket number", () => {
     const emptyOrg = {
       statuses: [],
       cycles: [],
@@ -687,10 +695,22 @@ describe("Cycles, Folders and Unified Tags", () => {
       personByKey: new Map(),
     }
     const items = [
-      { number: 100, uuid: "u-100", status: "Triage", archived: 0, updatedAt: "2026-10-01T12:00:00Z" },
-      { number: 105, uuid: "u-105", status: "Triage", archived: 0, updatedAt: "2026-07-15T08:00:00Z" },
-      { number: 102, uuid: "u-102", status: "Triage", archived: 0, updatedAt: "2026-07-15T08:00:00Z" },
-      { number: 101, uuid: "u-101", status: "Triage", archived: 0, updatedAt: null },
+      {
+        number: 100, uuid: "u-100", status: "Triage", archived: 0,
+        createdAt: "2026-10-01T12:00:00Z", updatedAt: "2026-10-01T12:00:00Z",
+      },
+      {
+        number: 105, uuid: "u-105", status: "Triage", archived: 0,
+        createdAt: "2026-07-15T08:00:00Z", updatedAt: "2026-12-20T08:00:00Z",
+      },
+      {
+        number: 102, uuid: "u-102", status: "Triage", archived: 0,
+        createdAt: "2026-07-15T08:00:00Z", updatedAt: "2026-11-10T08:00:00Z",
+      },
+      {
+        number: 101, uuid: "u-101", status: "Triage", archived: 0,
+        createdAt: null, updatedAt: null,
+      },
     ]
     const byOldestTicket = filterAndPage(items, emptyOrg, { sort: "oldest" })
     expect(byOldestTicket.items.map(i => i.number)).toEqual([100, 101, 102, 105])
@@ -698,7 +718,111 @@ describe("Cycles, Folders and Unified Tags", () => {
     const byOldestDate = filterAndPage(items, emptyOrg, { sort: "oldest_date" })
     expect(byOldestDate.items.map(i => i.number)).toEqual([102, 105, 100, 101])
 
-    const byNewestDate = filterAndPage(items, emptyOrg, { sort: "updated" })
+    const byNewestDate = filterAndPage(items, emptyOrg, { sort: "newest_date" })
     expect(byNewestDate.items.map(i => i.number)).toEqual([100, 105, 102, 101])
+
+    const byUpdatedDate = filterAndPage(items, emptyOrg, { sort: "updated" })
+    expect(byUpdatedDate.items.map(i => i.number)).toEqual([105, 102, 100, 101])
+  })
+
+  it("filters out Done, Deployed, Cancelled, Duplicate and Archived tickets with hideDone and uses Cancelled spelling", async () => {
+    const dir = temp()
+    const db = openLedger(dir, true)
+    try {
+      const seed = [
+        sample(1, { status: "Triage" }),
+        sample(2, { status: "Todo" }),
+        sample(3, { status: "Dispatched" }),
+        sample(4, { status: "Awaiting Deployment" }),
+        sample(5, { status: "Deployed" }),
+        sample(6, { status: "Done" }),
+        sample(7, { status: "Cancelled" }),
+        sample(8, { status: "Canceled" }), // legacy single-l mirrored Linear ticket
+        sample(9, { status: "Duplicate" }),
+        sample(10, { status: "Todo", archivedAt: "2026-12-18T00:00:00Z" }),
+      ]
+      install(db, snapshot(seed))
+
+      // Default statuses use Canadian/British "Cancelled" spelling
+      const statuses = await listStatuses(db)
+      expect(statuses.map(s => s.name)).toContain("Cancelled")
+      expect(statuses.map(s => s.name)).not.toContain("Canceled")
+
+      const org = await loadOrgState(db)
+      // Legacy "Canceled" mirrored ticket is normalized to "Cancelled" with no duplicate lane
+      const allPage = filterAndPage(indexRows(db), org, {})
+      expect(allPage.total).toBe(10)
+      expect(allPage.lanes.find(l => l.name === "Cancelled")?.count).toBe(2)
+      expect(allPage.lanes.find(l => l.name === "Canceled")).toBeUndefined()
+      expect(enrichTicket(seed[7], org).status).toBe("Cancelled")
+
+      // hideDone excludes Done, Deployed, Cancelled, legacy Canceled, Duplicate, and Archived
+      const openPage = filterAndPage(indexRows(db), org, { hideDone: true })
+      expect(openPage.numbers).toEqual([4, 3, 2, 1])
+      expect(openPage.total).toBe(4)
+      // Sidebar lane counts remain visible so users can still inspect terminal lanes
+      expect(openPage.lanes.find(l => l.name === "Done")?.count).toBe(1)
+      expect(openPage.lanes.find(l => l.name === "Deployed")?.count).toBe(1)
+      expect(openPage.lanes.find(l => l.name === "Cancelled")?.count).toBe(2)
+      expect(openPage.lanes.find(l => l.name === "Duplicate")?.count).toBe(1)
+      expect(openPage.lanes.find(l => l.name === "Archived")?.count).toBe(1)
+
+      // Custom status in "done" or "canceled" category is also hidden by hideDone
+      await createStatus(db, { name: "Shipped", category: "done", color: "pine" })
+      await createStatus(db, { name: "Won't Do", category: "cancelled", color: "slate" })
+      await createLocalTicket(db, { title: "Shipped item", status: "Shipped" })
+      await createLocalTicket(db, { title: "Dropped item", status: "Won't Do" })
+      await createLocalTicket(db, { title: "Legacy spelling write", status: "Canceled" })
+      const localCancelled = await getLocalTicket(db, "AQU-13")
+      expect(localCancelled.status).toBe("Cancelled")
+
+      const orgCustom = await loadOrgState(db)
+      const combined = mergeIndexRows(indexRows(db), await localIndexRows(db))
+      const openCustom = filterAndPage(combined, orgCustom, { hideDone: true })
+      expect(openCustom.numbers).toEqual([4, 3, 2, 1])
+    } finally {
+      db.close()
+    }
+
+    // CLI --hide-done flag excludes terminal & archived tickets
+    const run = (...args) => execFileSync(process.execPath, [cli, ...args], {
+      env: { ...process.env, LEISURE_HOME: dir, NODE_NO_WARNINGS: "1" },
+      encoding: "utf8",
+    })
+    try {
+      const cliRes = JSON.parse(run("list", "--hide-done", "--json"))
+      expect(cliRes.result.map(t => t.id)).toEqual(["AQU-4", "AQU-3", "AQU-2", "AQU-1"])
+    } finally {
+      cleanup(dir)
+    }
+
+    // Hosted dashboard /list supports hideDone and normalizes legacy "Canceled" to "Cancelled"
+    const hosted = fixture([
+      sample(20, { status: "Todo" }),
+      sample(21, { status: "Done" }),
+      sample(22, { status: "Deployed" }),
+      sample(23, { status: "Canceled" }),
+      sample(24, { status: "Duplicate" }),
+      sample(25, { status: "Todo", archivedAt: "2026-12-18T00:00:00Z" }),
+    ])
+    hosted.gate.status = 200
+    let cookie = ""
+    const call = (path, body = {}) => dashboard(new Request(site + path, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { Origin: site, "Content-Type": "application/json", cookie },
+    }), hosted.env)
+    try {
+      const login = await call("/login", { username: "qa", password: "secret" })
+      cookie = login.headers.get("set-cookie").split(";")[0]
+      const all = await (await call("/list", {})).json()
+      expect(all.total).toBe(6)
+      expect(all.rows.find(r => r.id === "AQU-23")?.status).toBe("Cancelled")
+      const openOnly = await (await call("/list", { hideDone: true })).json()
+      expect(openOnly.total).toBe(1)
+      expect(openOnly.rows.map(r => r.id)).toEqual(["AQU-20"])
+      expect((await call("/list", { hideDone: "yes" })).status).toBe(400)
+    } finally {
+      hosted.close()
+    }
   })
 })

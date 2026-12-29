@@ -7,6 +7,7 @@ export function sample(n, overrides = {}) {
     uuid: randomUUID(),
     teamId: TEAM,
     title: "Offline notebook " + n,
+    createdAt: "2026-12-14T09:00:00Z",
     updatedAt: "2026-12-14T09:00:00Z",
     status: "Todo",
     archivedAt: null,

@@ -52,10 +52,11 @@ export function decisions() {
 }
 
 async function browse(db, {
-  query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
+  query = "", lane = "All tickets", hideDone = false, cycleId = "", folderId = "", clusterId = "", assignee = "",
   priority = "", sort = "newest", tags = [], tagMode = "all", offset = 0, limit = 50,
 }) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
+      typeof hideDone !== "boolean" ||
       !Number.isSafeInteger(offset) || offset < 0 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error("Invalid search")
   const linearFound = query.trim() ? matches(db, query) : indexRows(db)
@@ -63,7 +64,7 @@ async function browse(db, {
   const found = mergeIndexRows(linearFound, localFound)
   const org = await loadOrgState(db)
   const { items, ...page } = filterAndPage(found, org, {
-    lane, cycleId, folderId, clusterId, assignee, priority, sort, tags, tagMode, offset, limit,
+    lane, hideDone, cycleId, folderId, clusterId, assignee, priority, sort, tags, tagMode, offset, limit,
   })
   delete page.numbers
   const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)
@@ -114,7 +115,7 @@ function accountSession(request) {
       if (!/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(access_token)) return false
       token = access_token
       const data = await download(token, request)
-      if (attempt !== generation) throw new Error("Canceled")
+      if (attempt !== generation) throw new Error("Cancelled")
       db = memoryReplica()
       install(db, data)
       await recomputeClusters(db, { force: true })

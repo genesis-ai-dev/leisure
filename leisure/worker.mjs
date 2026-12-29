@@ -120,6 +120,9 @@ async function listIssuesData(db, params = {}) {
   const includeArchived = typeof params.includeArchived === "boolean"
     ? params.includeArchived
     : ["1", "true"].includes(String(params.includeArchived ?? "").toLowerCase())
+  const hideDone = typeof params.hideDone === "boolean"
+    ? params.hideDone
+    : ["1", "true"].includes(String(params.hideDone ?? "").toLowerCase())
   const limitRaw = params.limit === undefined || params.limit === null ? 50 : Number(params.limit)
   const offsetRaw = params.offset === undefined || params.offset === null ? 0 : Number(params.offset)
   if (!Number.isSafeInteger(limitRaw) || limitRaw < 1 || limitRaw > 200) {
@@ -149,13 +152,13 @@ async function listIssuesData(db, params = {}) {
   }
 
   const firstPage = filterAndPage(index, org, {
-    lane, cycleId, folderId, clusterId, tags: tagParams, tagMode, offset: 0,
+    lane, hideDone, cycleId, folderId, clusterId, tags: tagParams, tagMode, offset: 0,
   })
   const allMatched = []
   for (let off = 0; off < firstPage.total; off += 50) {
     const page = off === 0
       ? firstPage
-      : filterAndPage(index, org, { lane, cycleId, folderId, clusterId, tags: tagParams, tagMode, offset: off })
+      : filterAndPage(index, org, { lane, hideDone, cycleId, folderId, clusterId, tags: tagParams, tagMode, offset: off })
     allMatched.push(...page.items)
   }
 
@@ -204,6 +207,7 @@ async function handleListIssues(db, searchParams) {
     tags,
     tagMode: searchParams.get("tagMode") ?? "all",
     includeArchived: searchParams.get("includeArchived") ?? "",
+    hideDone: searchParams.get("hideDone") ?? "",
     limit: searchParams.has("limit") ? Number(searchParams.get("limit")) : 50,
     offset: searchParams.has("offset") ? Number(searchParams.get("offset")) : 0,
   })

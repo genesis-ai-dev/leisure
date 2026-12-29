@@ -21,13 +21,14 @@ export const TOOLS = [
   },
   {
     name: "list_issues",
-    description: "List or search Leisure tickets with optional filters (query, status/state, project, assignee, labels/tags, cycle, folder, cluster, includeArchived, limit, offset).",
+    description: "List or search Leisure tickets with optional filters (query, status/state, hideDone, project, assignee, labels/tags, cycle, folder, cluster, includeArchived, limit, offset).",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Search terms or exact AQU-### ID" },
-        status: { type: "string", description: "Filter by status (Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate, Archived)" },
+        status: { type: "string", description: "Filter by status (Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Cancelled, Duplicate, Archived)" },
         state: { type: "string", description: "Alias for status" },
+        hideDone: { type: "boolean", description: "Exclude completed, deployed, cancelled, duplicate, and archived tickets (default false)" },
         project: { type: "string", description: "Filter by project name (exact, case-insensitive)" },
         assignee: { type: "string", description: "Filter by assignee name, or 'none' for unassigned" },
         labels: { type: "array", items: { type: "string" }, description: "Filter by tags/labels" },
@@ -51,7 +52,7 @@ export const TOOLS = [
         id: { type: "string", description: "Existing ticket ID (AQU-###) or UUID to update; omit to create a new ticket" },
         title: { type: "string", description: "Ticket title (required when creating)" },
         description: { type: "string", description: "Markdown description" },
-        status: { type: "string", description: "Workflow status (e.g. Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled, Duplicate)" },
+        status: { type: "string", description: "Workflow status (e.g. Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Cancelled, Duplicate)" },
         state: { type: "string", description: "Alias for status" },
         priority: {
           oneOf: [{ type: "integer", minimum: 0, maximum: 4 }, { type: "string" }],

@@ -105,6 +105,19 @@ CREATE TABLE IF NOT EXISTS statuses (
 
 CREATE INDEX IF NOT EXISTS idx_statuses_position ON statuses(position ASC);
 
+-- Standardize the default "Canceled" status spelling to "Cancelled" (Canadian/British).
+UPDATE statuses
+SET name = 'Cancelled'
+WHERE id = 'default-canceled'
+  AND name = 'Canceled'
+  AND NOT EXISTS (SELECT 1 FROM statuses WHERE name = 'Cancelled' COLLATE NOCASE);
+
+UPDATE local_tickets
+SET status = 'Cancelled',
+    payload = json_set(payload, '$.status', 'Cancelled')
+WHERE status = 'Canceled' COLLATE NOCASE
+  AND NOT EXISTS (SELECT 1 FROM statuses WHERE name = 'Canceled' COLLATE NOCASE);
+
 -- Assignable people directory (username-first, optional display name, email, avatar picture).
 CREATE TABLE IF NOT EXISTS people (
   id TEXT PRIMARY KEY,

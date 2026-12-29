@@ -530,4 +530,43 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       sqlite.close()
     }
   })
+
+  it("supports hideDone filtering and Cancelled spelling over REST API and MCP", async () => {
+    const seed = [
+      sample(50, { status: "Todo" }),
+      sample(51, { status: "In Progress" }),
+      sample(52, { status: "Done" }),
+      sample(53, { status: "Deployed" }),
+      sample(54, { status: "Canceled" }),
+      sample(55, { status: "Duplicate" }),
+    ]
+    const { sqlite, client } = makeHarness(seed)
+    const handle = createMcpHandler(client)
+    try {
+      const { statuses } = await client.listStatuses()
+      expect(statuses).toContain("Cancelled")
+      expect(statuses).not.toContain("Canceled")
+
+      const created = await client.createIssue({ title: "Cancelled via legacy spelling", status: "Canceled" })
+      expect(created.status).toBe("Cancelled")
+
+      const all = await client.listIssues({})
+      expect(all.total).toBe(7)
+      expect(all.issues.find(i => i.id === "AQU-54")?.status).toBe("Cancelled")
+
+      const openRest = await client.listIssues({ hideDone: true })
+      expect(openRest.issues.map(i => i.id)).toEqual(["AQU-51", "AQU-50"])
+
+      const mcpRes = await handle({
+        jsonrpc: "2.0",
+        id: 99,
+        method: "tools/call",
+        params: { name: "list_issues", arguments: { hideDone: true } },
+      })
+      const mcpList = JSON.parse(mcpRes.result.content[0].text)
+      expect(mcpList.issues.map(i => i.id)).toEqual(["AQU-51", "AQU-50"])
+    } finally {
+      sqlite.close()
+    }
+  })
 })

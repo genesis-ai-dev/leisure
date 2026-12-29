@@ -99,6 +99,7 @@ export function createRemoteClient({
       tag: params.tags ?? params.labels,
       tagMode: params.tagMode ?? (params.anyTag ? "any" : undefined),
       includeArchived: params.includeArchived ? "true" : undefined,
+      hideDone: params.hideDone ? "true" : undefined,
       limit: params.limit,
       offset: params.offset,
     } }),

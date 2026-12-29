@@ -329,7 +329,7 @@
             <option value="todo" selected>Todo</option>
             <option value="in_progress">In Progress</option>
             <option value="done">Done</option>
-            <option value="canceled">Canceled</option>
+            <option value="canceled">Cancelled</option>
           </select>
           <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
         </span>
@@ -504,7 +504,13 @@
               <button id="manage-clusters" class="manage-btn" data-open-manage="clusters" title="Analyze clusters" aria-label="Analyze clusters" hidden>Analyze</button>
             </span>
           </div>
-          <nav id="clusters-nav" class="org-list section-body" aria-label="Clusters" hidden></nav>
+          <div id="clusters-nav" class="section-body" hidden>
+            <div id="clusters-search-wrap" class="rail-search-wrap" hidden>
+              <input id="sidebar-cluster-search" type="search" class="rail-search"
+                placeholder="Search clusters…" aria-label="Search clusters" autocomplete="off" spellcheck="false">
+            </div>
+            <nav id="clusters-list" class="org-list" aria-label="Clusters"></nav>
+          </div>
         </section>
       </div>
       <button id="account">Sign in</button>
@@ -514,6 +520,14 @@
     </div>
     <section id="inbox" class="inbox" aria-labelledby="heading">
       <div class="list-head">
+        <span class="browse-nav filter-history-nav" role="group" aria-label="Filter history">
+          <button id="filter-back" type="button" class="browse-btn" title="Previous filter view (Alt+←)" aria-label="Previous filter view" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5.5 8 10l4.5 4.5"/></svg>
+          </button>
+          <button id="filter-forward" type="button" class="browse-btn" title="Next filter view (Alt+→)" aria-label="Next filter view" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5.5 12 10l-4.5 4.5"/></svg>
+          </button>
+        </span>
         <h1 id="heading">All tickets</h1>
         <span id="count"></span>
         <span class="list-head-right">
@@ -541,6 +555,10 @@
               <strong id="inbox-filter-title">Filter tickets</strong>
               <button id="inbox-filter-reset" type="button" class="filter-reset-btn" hidden>Reset</button>
             </div>
+            <label class="inbox-filter-check">
+              <input id="filter-hide-done" type="checkbox">
+              <span>Hide done, deployed, cancelled &amp; duplicate</span>
+            </label>
             <div class="inbox-filter-grid">
               <label>Status
                 <span class="select-wrap">
@@ -573,18 +591,21 @@
                   <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
                 </span>
               </label>
-              <label>Cycle
+              <label class="inbox-filter-span">Cycle
                 <span class="select-wrap">
                   <select id="filter-cycle"></select>
                   <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
                 </span>
               </label>
-              <label>Cluster
-                <span class="select-wrap">
-                  <select id="filter-cluster"></select>
-                  <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
-                </span>
-              </label>
+            </div>
+            <div class="inbox-filter-tags">
+              <div class="inbox-filter-tags-head">
+                <label for="filter-cluster-search">Clusters</label>
+                <button id="inbox-filter-cluster-clear" type="button" class="filter-mode" hidden>Clear cluster</button>
+              </div>
+              <input id="filter-cluster-search" type="search" class="inbox-tag-search"
+                placeholder="Filter clusters…" autocomplete="off" spellcheck="false">
+              <div id="inbox-filter-clusters-list" class="inbox-filter-tags-list"></div>
             </div>
             <div class="inbox-filter-tags">
               <div class="inbox-filter-tags-head">
@@ -597,13 +618,22 @@
             </div>
           </div>
         </div>
+        <button id="toggle-hide-done" type="button" class="list-ctrl-btn" aria-pressed="false"
+          title="Hide Done, Deployed, Cancelled, Duplicate, and Archived tickets">
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="6.5"/>
+            <path d="M7.3 10.2 9.2 12l3.6-4"/>
+          </svg>
+          <span>Hide done</span>
+        </button>
         <label class="sort-select-wrap">
           <span class="sr-only">Sort tickets</span>
           <select id="list-sort" aria-label="Sort tickets">
             <option value="newest">Newest ticket</option>
             <option value="oldest">Oldest ticket</option>
-            <option value="updated">Newest date</option>
+            <option value="newest_date">Newest date</option>
             <option value="oldest_date">Oldest date</option>
+            <option value="updated">Updated date</option>
             <option value="priority">Priority</option>
           </select>
           <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>

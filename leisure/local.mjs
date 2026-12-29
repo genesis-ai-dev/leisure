@@ -105,6 +105,7 @@ export function matches(db, query, limit = -1) {
       json_extract(t.payload,'$.assignee') AS assignee,
       json_extract(t.payload,'$.labels') AS labels,
       COALESCE(json_extract(t.payload,'$.priority.value'),json_extract(t.payload,'$.priority'),0) AS priority,
+      json_extract(t.payload,'$.createdAt') AS createdAt,
       json_extract(t.payload,'$.updatedAt') AS updatedAt
     FROM search JOIN tickets t
     ON t.number=search.rowid WHERE search MATCH ?
@@ -119,6 +120,7 @@ export function indexRows(db) {
       json_extract(payload,'$.assignee') AS assignee,
       json_extract(payload,'$.labels') AS labels,
       COALESCE(json_extract(payload,'$.priority.value'),json_extract(payload,'$.priority'),0) AS priority,
+      json_extract(payload,'$.createdAt') AS createdAt,
       json_extract(payload,'$.updatedAt') AS updatedAt
     FROM tickets
     WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)

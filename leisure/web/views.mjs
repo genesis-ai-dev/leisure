@@ -13,7 +13,7 @@ export const DEFAULT_STATUSES = [
   { id: "default-awaiting-deployment", name: "Awaiting Deployment", category: "in_progress", color: "teal", position: 7 },
   { id: "default-deployed", name: "Deployed", category: "done", color: "pine", position: 8 },
   { id: "default-done", name: "Done", category: "done", color: "pine", position: 9 },
-  { id: "default-canceled", name: "Canceled", category: "canceled", color: "slate", position: 10 },
+  { id: "default-canceled", name: "Cancelled", category: "canceled", color: "slate", position: 10 },
   { id: "default-duplicate", name: "Duplicate", category: "canceled", color: "slate", position: 11 },
 ]
 export const STATUSES = DEFAULT_STATUSES.map(s => s.name)
@@ -23,7 +23,7 @@ export const STATUS_CATEGORY_LABELS = {
   todo: "Todo",
   in_progress: "In Progress",
   done: "Done",
-  canceled: "Canceled",
+  canceled: "Cancelled",
 }
 export const PRIORITIES = ["None", "Urgent", "High", "Medium", "Low"]
 const SAFE_DATA_AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
@@ -490,9 +490,11 @@ function propDropdown({
 
 function findStatusMeta(statusName, statuses = []) {
   const key = name(statusName).toLowerCase()
-  return (statuses ?? []).find(s => s.name.toLowerCase() === key)
-    ?? DEFAULT_STATUSES.find(s => s.name.toLowerCase() === key)
+  const lookup = k => (statuses ?? []).find(s => s.name.toLowerCase() === k)
+    ?? DEFAULT_STATUSES.find(s => s.name.toLowerCase() === k)
     ?? null
+  return lookup(key)
+    ?? (key === "canceled" ? lookup("cancelled") : key === "cancelled" ? lookup("canceled") : null)
 }
 
 function marker(status, statuses = []) {
@@ -677,14 +679,40 @@ export function renderFolders(folders, activeFolderId) {
   nav.replaceChildren(...items)
 }
 
-export function renderClusters(clusters, activeClusterId, unclusteredCount = 0) {
-  const nav = document.getElementById("clusters-nav")
-  if (!nav) return
-  if (!clusters.length) {
-    nav.replaceChildren(el("p", "org-empty", "No clusters yet"))
+function clusterSearchTerms(query) {
+  return String(query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean)
+}
+
+function matchesClusterQuery(cluster, query) {
+  const terms = clusterSearchTerms(query)
+  if (!terms.length) return true
+  const haystack = [
+    cluster.name,
+    cluster.summary,
+    cluster.topProject,
+    ...(cluster.keywords ?? []),
+    ...(cluster.topTags ?? []),
+  ].filter(Boolean).join(" ").toLowerCase()
+  return terms.every(term => haystack.includes(term))
+}
+
+function matchesUnclusteredQuery(query) {
+  const terms = clusterSearchTerms(query)
+  return !terms.length || terms.every(term => "unclustered".includes(term))
+}
+
+export function renderClusters(clusters, activeClusterId, unclusteredCount = 0, query = "") {
+  const list = document.getElementById("clusters-list") ?? document.getElementById("clusters-nav")
+  if (!list) return
+  const searchWrap = document.getElementById("clusters-search-wrap")
+  const hasAny = clusters.length > 0 || unclusteredCount > 0
+  if (searchWrap) searchWrap.hidden = !hasAny
+  if (!hasAny) {
+    list.replaceChildren(el("p", "org-empty", "No clusters yet"))
     return
   }
-  const items = clusters.map(cluster => {
+  const visible = clusters.filter(cluster => matchesClusterQuery(cluster, query))
+  const items = visible.map(cluster => {
     const button = el("button", "lane")
     button.dataset.cluster = cluster.id
     button.setAttribute("aria-pressed", String(cluster.id === activeClusterId))
@@ -699,7 +727,7 @@ export function renderClusters(clusters, activeClusterId, unclusteredCount = 0) 
     )
     return button
   })
-  if (unclusteredCount > 0) {
+  if (unclusteredCount > 0 && matchesUnclusteredQuery(query)) {
     const button = el("button", "lane")
     button.dataset.cluster = "none"
     button.setAttribute("aria-pressed", String(activeClusterId === "none"))
@@ -711,7 +739,11 @@ export function renderClusters(clusters, activeClusterId, unclusteredCount = 0) 
     )
     items.push(button)
   }
-  nav.replaceChildren(...items)
+  if (!items.length) {
+    list.replaceChildren(el("p", "org-empty", "No matching clusters"))
+    return
+  }
+  list.replaceChildren(...items)
 }
 
 export function renderTags(tags, selectedTags) {
@@ -1181,14 +1213,7 @@ export function renderManagePanel({
       summaryBar.append(updated)
     }
 
-    const needle = filter.trim().toLowerCase()
-    const visible = needle
-      ? clusters.filter(c =>
-        c.name.toLowerCase().includes(needle) ||
-        (c.topProject && c.topProject.toLowerCase().includes(needle)) ||
-        (c.keywords ?? []).some(k => k.toLowerCase().includes(needle)) ||
-        (c.topTags ?? []).some(t => t.toLowerCase().includes(needle)))
-      : clusters
+    const visible = clusters.filter(c => matchesClusterQuery(c, filter))
 
     if (!visible.length) {
       list.replaceChildren(
@@ -1283,18 +1308,24 @@ export function renderManagePanel({
 }
 
 export function renderFilterBar({
-  lane = "All tickets", cycle, folder, cluster = null, cycleId, folderId, clusterId = "",
+  lane = "All tickets", hideDone = false, cycle, folder, cluster = null, cycleId, folderId, clusterId = "",
   assignee = "", person = null, priority = "", selectedTags, tagMode,
 }) {
   const bar = document.getElementById("filter-bar")
   const hasLane = Boolean(lane && lane !== "All tickets")
-  const hasFilters = !!(hasLane || cycleId || folderId || clusterId || assignee || priority !== "" || selectedTags.length)
+  const hasFilters = !!(hasLane || hideDone || cycleId || folderId || clusterId || assignee || priority !== "" || selectedTags.length)
   bar.hidden = !hasFilters
   if (!hasFilters) {
     bar.replaceChildren()
     return
   }
   const nodes = []
+  if (hideDone) {
+    const chip = el("button", "filter-chip", "Hide done ×")
+    chip.dataset.clearHideDone = "true"
+    chip.title = "Hiding Done, Deployed, Cancelled, Duplicate, and Archived tickets"
+    nodes.push(chip)
+  }
   if (hasLane) {
     const chip = el("button", "filter-chip", `Status: ${lane} ×`)
     chip.dataset.clearStatus = "true"
@@ -1346,14 +1377,15 @@ export function renderFilterBar({
 
 export function renderInboxFilterMenu({
   heading = "Tickets",
-  statuses = [], lanes = [], lane = "All tickets",
+  statuses = [], lanes = [], lane = "All tickets", hideDone = false,
   people = [], cycles = [], folders = [], clusters = [], tags = [], unclusteredCount = 0,
   assignee = "", priority = "", folderId = "", cycleId = "", clusterId = "",
-  selectedTags = [], tagMode = "all", tagQuery = "",
+  selectedTags = [], tagMode = "all", tagQuery = "", clusterQuery = "",
 }) {
   const hasLane = Boolean(lane && lane !== "All tickets")
   const activeCount =
     (hasLane ? 1 : 0) +
+    (hideDone ? 1 : 0) +
     (priority !== "" ? 1 : 0) +
     (assignee ? 1 : 0) +
     (folderId ? 1 : 0) +
@@ -1368,6 +1400,11 @@ export function renderInboxFilterMenu({
     badge.hidden = activeCount === 0
     badge.textContent = activeCount ? String(activeCount) : ""
   }
+
+  const hideDoneBtn = document.getElementById("toggle-hide-done")
+  if (hideDoneBtn) hideDoneBtn.setAttribute("aria-pressed", String(Boolean(hideDone)))
+  const hideDoneCheck = document.getElementById("filter-hide-done")
+  if (hideDoneCheck) hideDoneCheck.checked = Boolean(hideDone)
 
   const title = document.getElementById("inbox-filter-title")
   if (title) title.textContent = `Filter in ${heading || "Tickets"}`
@@ -1435,12 +1472,50 @@ export function renderInboxFilterMenu({
     cycles.map(c => ({ value: c.id, label: `#${c.number} ${c.name} (${c.status})` })),
     cycleId,
   )
-  fillSelect(
-    "filter-cluster", "Any cluster", "none",
-    unclusteredCount > 0 ? `Unclustered (${unclusteredCount})` : "Unclustered",
-    clusters.map(c => ({ value: c.id, label: `${c.name} (${c.count ?? c.size ?? 0})` })),
-    clusterId,
-  )
+
+  const clusterClearBtn = document.getElementById("inbox-filter-cluster-clear")
+  if (clusterClearBtn) clusterClearBtn.hidden = !clusterId
+
+  const clustersBox = document.getElementById("inbox-filter-clusters-list")
+  if (clustersBox) {
+    const visibleClusters = clusters.filter(c => matchesClusterQuery(c, clusterQuery))
+    const showUnclustered = unclusteredCount > 0 && matchesUnclusteredQuery(clusterQuery)
+    const buttons = visibleClusters.map(cluster => {
+      const button = el("button", "tag-pill " + colorClass(cluster.color))
+      button.type = "button"
+      button.dataset.filterCluster = cluster.id
+      button.setAttribute("aria-pressed", String(cluster.id === clusterId))
+      const pct = Math.round((cluster.cohesion ?? 0) * 100)
+      const tipParts = [`${cluster.name} · ${pct}% cohesion`]
+      if (cluster.keywords?.length) tipParts.push(`Keywords: ${cluster.keywords.slice(0, 4).join(", ")}`)
+      button.title = tipParts.join(" · ")
+      button.append(
+        clusterIcon(cluster.color),
+        el("span", "tag-label", cluster.name),
+        el("span", "total", cluster.count ?? cluster.size ?? 0),
+      )
+      return button
+    })
+    if (showUnclustered) {
+      const button = el("button", "tag-pill " + colorClass("slate"))
+      button.type = "button"
+      button.dataset.filterCluster = "none"
+      button.setAttribute("aria-pressed", String(clusterId === "none"))
+      button.title = "Tickets not matched to a cluster"
+      button.append(
+        clusterIcon("slate"),
+        el("span", "tag-label", "Unclustered"),
+        el("span", "total", unclusteredCount),
+      )
+      buttons.push(button)
+    }
+    if (!buttons.length) {
+      const hasAny = clusters.length > 0 || unclusteredCount > 0
+      clustersBox.replaceChildren(el("p", "org-empty", hasAny ? "No matching clusters" : "No clusters yet"))
+    } else {
+      clustersBox.replaceChildren(...buttons)
+    }
+  }
 
   const modeBtn = document.getElementById("inbox-filter-tag-mode")
   if (modeBtn) {
@@ -1482,12 +1557,13 @@ export function renderSwatches(containerId, selected) {
   }))
 }
 
-export function renderList(rows, selected, { statuses = [], people = [] } = {}) {
+export function renderList(rows, selected, { statuses = [], people = [], sort = "newest" } = {}) {
   const list = document.getElementById("list")
   if (!rows.length) {
     list.replaceChildren(el("p", "empty", "No tickets match this view."))
     return
   }
+  const showCreated = sort === "oldest_date" || sort === "newest_date"
   list.replaceChildren(...rows.map(row => {
     const button = el("button", "ticket")
     button.dataset.id = row.id
@@ -1496,7 +1572,9 @@ export function renderList(rows, selected, { statuses = [], people = [] } = {}) 
     header.append(marker(row.status, statuses), el("span", "number", row.id))
     if (row.source === "leisure") header.append(el("span", "local-badge", "Donket"))
     if (row.archivedAt) header.append(el("span", "archived", "Archived"))
-    header.append(date(row.updatedAt, true))
+    const stamp = date(showCreated ? (row.createdAt ?? row.updatedAt) : row.updatedAt, true)
+    if (showCreated && row.createdAt && stamp.title) stamp.title = `Created ${stamp.title}`
+    header.append(stamp)
     const info = el("span", "row meta")
     const assignedPerson = row.assigneePerson ?? findPerson(people, row.assignee)
     const ownerLabel = assignedPerson?.username || name(row.assignee) || "Unassigned"

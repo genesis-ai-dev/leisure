@@ -9,25 +9,52 @@ export const DEFAULT_STATUSES = [
   { id: "default-awaiting-deployment", name: "Awaiting Deployment", category: "in_progress", color: "teal", position: 7 },
   { id: "default-deployed", name: "Deployed", category: "done", color: "pine", position: 8 },
   { id: "default-done", name: "Done", category: "done", color: "pine", position: 9 },
-  { id: "default-canceled", name: "Canceled", category: "canceled", color: "slate", position: 10 },
+  { id: "default-canceled", name: "Cancelled", category: "canceled", color: "slate", position: 10 },
   { id: "default-duplicate", name: "Duplicate", category: "canceled", color: "slate", position: 11 },
 ]
 
 export const lanes = DEFAULT_STATUSES.map(s => s.name)
 
-export function pageOf(found, lane, offset, statusNames = lanes, limit = 50) {
+const DEFAULT_TERMINAL_STATUSES = new Set([
+  ...DEFAULT_STATUSES.filter(s => s.category === "done" || s.category === "canceled").map(s => s.name.toLowerCase()),
+  "canceled",
+])
+
+export function normalizeStatusName(name, statusNames = lanes) {
+  if (typeof name !== "string") return name
+  const trimmed = name.trim()
+  if (!trimmed) return trimmed
+  const list = Array.isArray(statusNames) && statusNames.length ? statusNames : lanes
+  const exact = list.find(s => s.toLowerCase() === trimmed.toLowerCase())
+  if (exact) return exact
+  if (trimmed.toLowerCase() === "canceled") {
+    const british = list.find(s => s.toLowerCase() === "cancelled")
+    if (british) return british
+  }
+  return trimmed
+}
+
+export function pageOf(found, lane, offset, statusNames = lanes, limit = 50, { hideDone = false, isTerminal } = {}) {
+  const targetLane = lane === "All tickets" || lane === "Archived"
+    ? lane
+    : normalizeStatusName(lane, statusNames)
+  const checkTerminal = typeof isTerminal === "function"
+    ? isTerminal
+    : name => DEFAULT_TERMINAL_STATUSES.has(String(name ?? "").toLowerCase())
   const counts = new Map(statusNames.map(name => [name, 0]))
   const extra = new Map()
   let archivedCount = 0
   const selected = found.filter(item => {
     if (item.archived) {
       archivedCount++
-      return lane === "All tickets" || lane === "Archived"
+      if (hideDone) return false
+      return targetLane === "All tickets" || targetLane === "Archived"
     }
-    const name = item.status
+    const name = normalizeStatusName(item.status, statusNames)
     if (counts.has(name)) counts.set(name, counts.get(name) + 1)
     else extra.set(name, (extra.get(name) ?? 0) + 1)
-    return lane === "All tickets" || lane === name
+    if (hideDone && checkTerminal(name)) return false
+    return targetLane === "All tickets" || targetLane === name
   })
   const pageLimit = Number.isSafeInteger(limit) && limit >= 1 ? Math.min(limit, 500) : 50
   const slice = selected.slice(offset, offset + pageLimit)

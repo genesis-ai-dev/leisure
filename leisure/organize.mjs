@@ -1,6 +1,6 @@
 // Shared organization logic for Statuses, People, Cycles, Folders, unified Tags and Clusters.
 // Zero Node-only imports so the same module runs in Node.js and Cloudflare Workers.
-import { DEFAULT_STATUSES, pageOf } from "./page.mjs"
+import { DEFAULT_STATUSES, normalizeStatusName, pageOf } from "./page.mjs"
 import { deleteTicketAttachment, formatAttachmentRow } from "./attachments.mjs"
 import {
   findCluster, formatClusterMeta, formatClusterRow, handleClusterAction, syncClusters,
@@ -91,10 +91,13 @@ export function cleanStatusName(value) {
 
 function cleanStatusCategory(value, fallback = "todo") {
   if (value == null || value === "") return fallback
-  if (typeof value !== "string" || !STATUS_CATEGORIES.includes(value)) {
+  const normalized = typeof value === "string" && value.trim().toLowerCase() === "cancelled"
+    ? "canceled"
+    : value
+  if (typeof normalized !== "string" || !STATUS_CATEGORIES.includes(normalized)) {
     throw orgError(`Category must be one of: ${STATUS_CATEGORIES.join(", ")}`)
   }
-  return value
+  return normalized
 }
 
 export function cleanUsername(value) {
@@ -144,7 +147,11 @@ function cleanAvatar(value) {
 
 function statusCategoryFor(name, statusByKey) {
   const key = String(name ?? "").toLowerCase()
-  return statusByKey?.get(key)?.category ?? DEFAULT_CATEGORY_BY_NAME.get(key) ?? null
+  const hit = statusByKey?.get(key)?.category ?? DEFAULT_CATEGORY_BY_NAME.get(key)
+  if (hit) return hit
+  if (key === "canceled") return statusByKey?.get("cancelled")?.category ?? "canceled"
+  if (key === "cancelled") return statusByKey?.get("canceled")?.category ?? "canceled"
+  return null
 }
 
 function isDoneStatus(name, statusByKey) {
@@ -1182,6 +1189,13 @@ function compactPerson(person) {
 }
 
 export function enrichTicket(ticket, org) {
+  const statusNames = (org.statuses?.length ? org.statuses : DEFAULT_STATUSES).map(s => s.name)
+  const status = normalizeStatusName(ticket.status, statusNames)
+  const stateHistory = Array.isArray(ticket.stateHistory)
+    ? ticket.stateHistory.map(e => (e && typeof e.state === "string"
+      ? { ...e, state: normalizeStatusName(e.state, statusNames) }
+      : e))
+    : ticket.stateHistory
   const cycleId = org.ticketCycle.get(ticket.uuid) ?? null
   const folderId = org.ticketFolder.get(ticket.uuid) ?? null
   const clusterInfo = org.ticketCluster?.get(ticket.uuid) ?? null
@@ -1199,10 +1213,21 @@ export function enrichTicket(ticket, org) {
   const attachments = fileAttachments.length
     ? [...(Array.isArray(ticket.attachments) ? ticket.attachments : []), ...fileAttachments]
     : (ticket.attachments ?? [])
-  return { ...ticket, attachments, cycle, folder, cluster, tags, assigneePerson }
+  return {
+    ...ticket,
+    status,
+    ...(stateHistory !== undefined ? { stateHistory } : {}),
+    attachments,
+    cycle,
+    folder,
+    cluster,
+    tags,
+    assigneePerson,
+  }
 }
 
 export function summarizeRow(row, org) {
+  const statusNames = (org.statuses?.length ? org.statuses : DEFAULT_STATUSES).map(s => s.name)
   const cycleId = org.ticketCycle.get(row.uuid) ?? null
   const folderId = org.ticketFolder.get(row.uuid) ?? null
   const clusterInfo = org.ticketCluster?.get(row.uuid) ?? null
@@ -1215,8 +1240,9 @@ export function summarizeRow(row, org) {
   return {
     id: row.id,
     title: row.title,
-    status: row.status,
+    status: normalizeStatusName(row.status, statusNames),
     archivedAt: row.archivedAt,
+    createdAt: row.createdAt ?? null,
     updatedAt: row.updatedAt,
     assignee: row.assignee,
     assigneePerson,
@@ -1295,16 +1321,17 @@ function parsePriorityFilter(raw) {
 }
 
 export function filterAndPage(items, org, {
-  lane = "All tickets", cycleId = "", folderId = "", clusterId = "",
+  lane = "All tickets", hideDone = false, cycleId = "", folderId = "", clusterId = "",
   tags = [], tagMode = "all", assignee = "", priority = "", sort = "newest",
   offset = 0, limit = 50,
 } = {}) {
+  if (typeof hideDone !== "boolean") throw orgError("Invalid hideDone filter")
   if (typeof cycleId !== "string" || cycleId.length > 64) throw orgError("Invalid cycle filter")
   if (typeof folderId !== "string" || folderId.length > 64) throw orgError("Invalid folder filter")
   if (typeof clusterId !== "string" || clusterId.length > 100) throw orgError("Invalid cluster filter")
   if (typeof assignee !== "string" || assignee.length > 100) throw orgError("Invalid assignee filter")
   if (!["all", "any"].includes(tagMode)) throw orgError("Invalid tag filter mode")
-  if (!["newest", "oldest", "updated", "oldest_date", "priority"].includes(sort)) throw orgError("Invalid sort order")
+  if (!["newest", "oldest", "newest_date", "oldest_date", "updated", "priority"].includes(sort)) throw orgError("Invalid sort order")
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw orgError("Invalid page limit")
   const priorityFilter = parsePriorityFilter(priority)
   const tagKeys = normalizeTagFilter(tags)
@@ -1316,6 +1343,7 @@ export function filterAndPage(items, org, {
     : assigneeFilter.replace(/^@+/u, "").trim().toLowerCase()
 
   const statusList = org.statuses?.length ? org.statuses : DEFAULT_STATUSES
+  const statusNames = statusList.map(s => s.name)
   const statusByKey = org.statusByKey ?? new Map(statusList.map(s => [s.name.toLowerCase(), s]))
   const statusCounts = new Map(statusList.map(s => [s.name.toLowerCase(), 0]))
   const cycleStats = new Map(org.cycles.map(c => [c.id, { total: 0, completed: 0, inProgress: 0, incomplete: 0 }]))
@@ -1341,7 +1369,7 @@ export function filterAndPage(items, org, {
     const itemAssigneeKey = itemPerson ? itemPerson.username.toLowerCase() : rawAssignee.toLowerCase()
 
     if (!item.archived) {
-      const sKey = String(item.status ?? "").toLowerCase()
+      const sKey = String(normalizeStatusName(item.status, statusNames) ?? "").toLowerCase()
       if (statusCounts.has(sKey)) statusCounts.set(sKey, statusCounts.get(sKey) + 1)
     }
 
@@ -1432,17 +1460,26 @@ export function filterAndPage(items, org, {
     matched.push(item)
   }
 
+  const createdTs = (item, missing) => {
+    const created = Date.parse(item.createdAt)
+    if (Number.isFinite(created)) return created
+    const updated = Date.parse(item.updatedAt)
+    return Number.isFinite(updated) ? updated : missing
+  }
   if (sort === "oldest") {
     matched.sort((a, b) => a.number - b.number)
-  } else if (sort === "updated") {
+  } else if (sort === "newest_date") {
     matched.sort((a, b) =>
-      (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || b.number - a.number)
+      createdTs(b, Number.NEGATIVE_INFINITY) - createdTs(a, Number.NEGATIVE_INFINITY) || b.number - a.number)
   } else if (sort === "oldest_date") {
-    const ts = raw => {
+    matched.sort((a, b) =>
+      createdTs(a, Number.POSITIVE_INFINITY) - createdTs(b, Number.POSITIVE_INFINITY) || a.number - b.number)
+  } else if (sort === "updated") {
+    const updatedTs = raw => {
       const n = Date.parse(raw)
-      return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY
+      return Number.isFinite(n) ? n : Number.NEGATIVE_INFINITY
     }
-    matched.sort((a, b) => ts(a.updatedAt) - ts(b.updatedAt) || a.number - b.number)
+    matched.sort((a, b) => updatedTs(b.updatedAt) - updatedTs(a.updatedAt) || b.number - a.number)
   } else if (sort === "priority") {
     const rank = raw => {
       const n = normalizePriorityNum(raw)
@@ -1451,7 +1488,10 @@ export function filterAndPage(items, org, {
     matched.sort((a, b) => rank(a.priority) - rank(b.priority) || b.number - a.number)
   }
 
-  const page = pageOf(matched, lane, offset, statusList.map(s => s.name), limit)
+  const page = pageOf(matched, lane, offset, statusNames, limit, {
+    hideDone,
+    isTerminal: name => isTerminalStatus(name, statusByKey),
+  })
   const statuses = statusList.map(s => ({
     ...s,
     count: statusCounts.get(s.name.toLowerCase()) ?? 0,

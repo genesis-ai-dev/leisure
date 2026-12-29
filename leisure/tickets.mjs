@@ -1,6 +1,6 @@
 // Native Leisure ticket CRUD and query helpers (AQU-### naming).
 // Zero Node-only imports so the same module runs in Node.js and Cloudflare Workers.
-import { lanes } from "./page.mjs"
+import { lanes, normalizeStatusName } from "./page.mjs"
 import { syncClusters } from "./clusters.mjs"
 
 export const STATUSES = lanes
@@ -100,6 +100,9 @@ export function cleanStatus(value, fallback = "Todo", allowed = STATUSES) {
   const trimmed = value.trim()
   const list = Array.isArray(allowed) && allowed.length ? allowed : STATUSES
   const exact = list.find(s => s.toLowerCase() === trimmed.toLowerCase())
+    ?? (trimmed.toLowerCase() === "canceled"
+      ? list.find(s => s.toLowerCase() === "cancelled")
+      : undefined)
   if (!exact) {
     throw ticketError(`Status must be one of: ${list.join(", ")}`)
   }
@@ -489,6 +492,8 @@ async function ensureWritableTicket(io, ref, now = Date.now()) {
   }
 
   const parsed = JSON.parse(mirrored.payload)
+  const allowedStatuses = await activeStatusNames(io)
+  const promotedStatus = normalizeStatusName(mirrored.status, allowedStatuses)
   const iso = new Date(now).toISOString()
   const existingLabels = cleanTagsInput(parsed.labels)
   const promoted = {
@@ -496,6 +501,7 @@ async function ensureWritableTicket(io, ref, now = Date.now()) {
     id: parsed.id || `AQU-${mirrored.number}`,
     uuid: mirrored.uuid,
     source: "leisure",
+    status: promotedStatus,
     labels: [],
     comments: Array.isArray(parsed.comments) ? parsed.comments : [],
     documents: Array.isArray(parsed.documents) ? parsed.documents : [],
@@ -503,7 +509,7 @@ async function ensureWritableTicket(io, ref, now = Date.now()) {
     relations: mergeRelations(parsed.relations, null),
     stateHistory: Array.isArray(parsed.stateHistory) && parsed.stateHistory.length
       ? parsed.stateHistory
-      : [{ state: mirrored.status, startedAt: parsed.createdAt || iso }],
+      : [{ state: promotedStatus, startedAt: parsed.createdAt || iso }],
     createdAt: parsed.createdAt || iso,
     updatedAt: parsed.updatedAt || iso,
     archivedAt: parsed.archivedAt ?? null,
@@ -520,7 +526,7 @@ async function ensureWritableTicket(io, ref, now = Date.now()) {
      VALUES (?,?,?,?,?,?,?)`,
     mirrored.uuid,
     mirrored.number,
-    mirrored.status,
+    promotedStatus,
     mirrored.archived ? 1 : 0,
     JSON.stringify(promoted),
     promoted.createdAt,
@@ -731,7 +737,7 @@ export async function deleteLocalTicket(db, ref, { store = null, scheduleCluster
       "SELECT uuid FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1) AND uuid=?",
       parsedUuid)
   if (mirrored) {
-    throw ticketError("Archived snapshot tickets cannot be deleted. Archive or set status to Canceled instead.", 403)
+    throw ticketError("Archived snapshot tickets cannot be deleted. Archive or set status to Cancelled instead.", 403)
   }
   if (!row) throw ticketError("Ticket not found", 404)
   const ticket = JSON.parse(row.payload)
@@ -766,6 +772,7 @@ export async function localIndexRows(db) {
        json_extract(payload,'$.assignee') AS assignee,
        COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
        COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+       COALESCE(json_extract(payload,'$.createdAt'), created_at) AS createdAt,
        json_extract(payload,'$.updatedAt') AS updatedAt
      FROM local_tickets ORDER BY number DESC`)
   return rows.map(r => ({
@@ -776,6 +783,7 @@ export async function localIndexRows(db) {
     assignee: r.assignee ?? null,
     labels: r.labels ?? "[]",
     priority: r.priority ?? 0,
+    createdAt: r.createdAt ?? null,
     updatedAt: r.updatedAt ?? null,
     source: "leisure",
   }))
@@ -793,6 +801,7 @@ export async function searchLocalIndexRows(db, query) {
          json_extract(payload,'$.assignee') AS assignee,
          COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
          COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+         COALESCE(json_extract(payload,'$.createdAt'), created_at) AS createdAt,
          json_extract(payload,'$.updatedAt') AS updatedAt
        FROM local_tickets WHERE number=?`,
       Number(exactNum))
@@ -804,6 +813,7 @@ export async function searchLocalIndexRows(db, query) {
       assignee: r.assignee ?? null,
       labels: r.labels ?? "[]",
       priority: r.priority ?? 0,
+      createdAt: r.createdAt ?? null,
       updatedAt: r.updatedAt ?? null,
       source: "leisure",
     }))
@@ -813,7 +823,7 @@ export async function searchLocalIndexRows(db, query) {
   if (!terms.length) return []
 
   const rows = await safeAll(io,
-    "SELECT number, uuid, status, archived, payload FROM local_tickets ORDER BY number DESC")
+    "SELECT number, uuid, status, archived, created_at, payload FROM local_tickets ORDER BY number DESC")
   if (!rows.length) return []
 
   const tagRows = await safeAll(io, "SELECT uuid, tag FROM ticket_tags")
@@ -850,6 +860,7 @@ export async function searchLocalIndexRows(db, query) {
         assignee: p.assignee ?? null,
         labels: JSON.stringify(p.labels ?? []),
         priority: p.priority?.value ?? p.priority ?? 0,
+        createdAt: p.createdAt ?? row.created_at ?? null,
         updatedAt: p.updatedAt ?? null,
         source: "leisure",
       })
@@ -866,6 +877,7 @@ export async function fetchLocalSummariesByUuids(db, uuids) {
     `SELECT 'AQU-'||number AS id, uuid, status,
        json_extract(payload,'$.title') AS title,
        json_extract(payload,'$.archivedAt') AS archivedAt,
+       COALESCE(json_extract(payload,'$.createdAt'), created_at) AS createdAt,
        json_extract(payload,'$.updatedAt') AS updatedAt,
        json_extract(payload,'$.assignee') AS assignee,
        COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
@@ -912,6 +924,7 @@ export async function listUnifiedIndex(db, query = "") {
          json_extract(payload,'$.assignee') AS assignee,
          COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
          COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+         json_extract(payload,'$.createdAt') AS createdAt,
          json_extract(payload,'$.updatedAt') AS updatedAt
        FROM tickets WHERE ${published} AND number=?`,
       Number(exactNum),
@@ -926,6 +939,7 @@ export async function listUnifiedIndex(db, query = "") {
            json_extract(payload,'$.assignee') AS assignee,
            COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
            COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+           json_extract(payload,'$.createdAt') AS createdAt,
            json_extract(payload,'$.updatedAt') AS updatedAt
          FROM tickets WHERE ${published}
            AND NOT EXISTS (
@@ -942,6 +956,7 @@ export async function listUnifiedIndex(db, query = "") {
          json_extract(payload,'$.assignee') AS assignee,
          COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
          COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+         json_extract(payload,'$.createdAt') AS createdAt,
          json_extract(payload,'$.updatedAt') AS updatedAt
        FROM tickets WHERE ${published} ORDER BY number DESC`,
     )

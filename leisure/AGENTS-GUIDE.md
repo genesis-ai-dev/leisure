@@ -55,14 +55,14 @@ Available MCP tools:
 | Tool | Purpose |
 | --- | --- |
 | `get_issue` | Fetch a ticket by `AQU-###` or UUID (includes comments, tags, relations, `gitBranchName`). |
-| `list_issues` | Filter/search tickets by `query`, `status`/`state`, `project`, `assignee`, `labels`/`tags`, `cycle`, `folder`, `cluster`. |
+| `list_issues` | Filter/search tickets by `query`, `status`/`state`, `hideDone`, `project`, `assignee`, `labels`/`tags`, `cycle`, `folder`, `cluster`. |
 | `save_issue` | Create a new ticket (omit `id`) or update an existing ticket (`id` provided). On update, `links` attaches links such as the pull request, `expectedStatus` makes the update conditional, and `comment` stores a comment in the same write. |
 | `save_comment` | Post a Markdown comment on a ticket (`issueId`, `body`, optional `author`). |
 | `list_comments` | List comments on a ticket. |
 | `list_attachments` | List uploaded file and screenshot attachments on a ticket. |
 | `upload_attachment` | Attach a screenshot or file to a ticket (`issueId`, `filePath` or `dataBase64` + `filename`). |
 | `delete_attachment` | Delete a file attachment by ID (`id`, optional `issueId`). |
-| `delete_issue` | Delete a native Leisure ticket (historical archive rows must be archived or canceled instead). |
+| `delete_issue` | Delete a native Leisure ticket (historical archive rows must be archived or cancelled instead). |
 | `get_next_issue` | Preview the live `Todo` pickup queue (unattempted `HITL` tickets get one attempt; skips previously attempted `HITL`, walk-failure, and blocked tickets). Claims nothing. |
 | `claim_issue` | Take a `Todo` ticket: `Todo` → `Dispatched` in one guarded write. Omit `id` to take the head of the queue. |
 | `list_issue_statuses` | List valid workflow statuses. |

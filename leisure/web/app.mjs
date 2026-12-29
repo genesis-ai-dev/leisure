@@ -47,22 +47,164 @@ if (!hosted) {
 }
 if (key) sessionStorage.setItem("launch", key)
 
-let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", priorityFilter = "", sortOrder = "newest", selectedTags = [], tagMode = "all"
+const HIDE_DONE_STORAGE_KEY = "donket:hideDone"
+
+function readStoredHideDone() {
+  try {
+    return localStorage.getItem(HIDE_DONE_STORAGE_KEY) === "true"
+  } catch {
+    return false
+  }
+}
+
+function writeStoredHideDone(value) {
+  try {
+    if (value) localStorage.setItem(HIDE_DONE_STORAGE_KEY, "true")
+    else localStorage.removeItem(HIDE_DONE_STORAGE_KEY)
+  } catch { /* ignore storage restrictions */ }
+}
+
+let lane = "All tickets", hideDone = readStoredHideDone(), cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", priorityFilter = "", sortOrder = "newest", selectedTags = [], tagMode = "all"
 let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false, currentUser = ""
 let rows = [], totalCount = 0, selected, currentTicket = null, digest
 const PRIORITY_NAMES = ["None", "Urgent", "High", "Medium", "Low"]
 let listing = 0, viewVersion = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
-let loadingList = false, loadingMore = false, jumpingBottom = false, inboxTagQuery = ""
+let loadingList = false, loadingMore = false, jumpingBottom = false
+let inboxTagQuery = "", inboxClusterQuery = "", sidebarClusterQuery = ""
 let loadedQuery, idle
 const listCache = new Map()
 const briefCache = new Map()
 const MAX_LIST_CACHE = 30
 const MAX_BRIEF_CACHE = 80
+const MAX_VIEW_HISTORY = 50
+let viewHistory = []
+let viewHistoryIndex = -1
 
 function listCacheKey(query = search.value) {
   return JSON.stringify([
-    query, lane, cycleId, folderId, clusterId, assigneeFilter, priorityFilter, sortOrder, selectedTags, tagMode,
+    query, lane, hideDone, cycleId, folderId, clusterId, assigneeFilter, priorityFilter, sortOrder, selectedTags, tagMode,
   ])
+}
+
+function isTerminalLane(laneName) {
+  if (!laneName || laneName === "All tickets") return false
+  if (laneName === "Archived") return true
+  const list = statuses.length ? statuses : DEFAULT_STATUSES
+  const key = laneName.toLowerCase()
+  const meta = list.find(s => s.name.toLowerCase() === key)
+    ?? (key === "canceled" ? list.find(s => s.name.toLowerCase() === "cancelled") : null)
+  return meta?.category === "done" || meta?.category === "canceled"
+}
+
+function setHideDone(next, { persist = true } = {}) {
+  hideDone = Boolean(next)
+  if (persist) writeStoredHideDone(hideDone)
+  if (hideDone && isTerminalLane(lane)) lane = "All tickets"
+}
+
+function describeViewState() {
+  const parts = []
+  const activeCycle = cycles.find(c => c.id === cycleId)
+  const activeFolder = folders.find(f => f.id === folderId)
+  const activeCluster = clusters.find(c => c.id === clusterId)
+  const activePerson = assigneeFilter && assigneeFilter !== "none"
+    ? findPerson(people, assigneeFilter) : null
+  if (lane && lane !== "All tickets") parts.push(lane)
+  if (hideDone) parts.push("Hide done")
+  if (activeCluster) parts.push(activeCluster.name)
+  else if (clusterId === "none") parts.push("Unclustered")
+  if (activeFolder) parts.push(activeFolder.name)
+  else if (folderId === "none") parts.push("No folder")
+  if (activeCycle) parts.push(activeCycle.name)
+  else if (cycleId === "none") parts.push("No cycle")
+  if (activePerson) parts.push(activePerson.username)
+  else if (assigneeFilter === "none") parts.push("Unassigned")
+  else if (assigneeFilter) parts.push(assigneeFilter)
+  if (priorityFilter !== "") parts.push(PRIORITY_NAMES[Number(priorityFilter)] || `P${priorityFilter}`)
+  if (selectedTags.length) parts.push(selectedTags.map(t => "#" + t).join(", "))
+  const q = search.value.trim()
+  if (q) parts.push(`“${q}”`)
+  return parts.length ? parts.join(" · ") : "All tickets"
+}
+
+function captureViewState() {
+  return {
+    key: listCacheKey(search.value),
+    label: describeViewState(),
+    query: search.value,
+    lane,
+    hideDone,
+    cycleId,
+    folderId,
+    clusterId,
+    assigneeFilter,
+    priorityFilter,
+    sortOrder,
+    selectedTags: selectedTags.slice(),
+    tagMode,
+  }
+}
+
+function canStepHistory(delta) {
+  const target = viewHistoryIndex + delta
+  return target >= 0 && target < viewHistory.length
+}
+
+function updateHistoryButtons() {
+  const backBtn = el("filter-back")
+  const fwdBtn = el("filter-forward")
+  const prev = canStepHistory(-1) ? viewHistory[viewHistoryIndex - 1] : null
+  const next = canStepHistory(1) ? viewHistory[viewHistoryIndex + 1] : null
+  if (backBtn) {
+    backBtn.disabled = !prev
+    backBtn.title = prev ? `Back to ${prev.label} (Alt+←)` : "Previous filter view (Alt+←)"
+  }
+  if (fwdBtn) {
+    fwdBtn.disabled = !next
+    fwdBtn.title = next ? `Forward to ${next.label} (Alt+→)` : "Next filter view (Alt+→)"
+  }
+}
+
+function recordViewHistory() {
+  const entry = captureViewState()
+  const current = viewHistory[viewHistoryIndex]
+  if (current && current.key === entry.key) {
+    current.label = entry.label
+    updateHistoryButtons()
+    return
+  }
+  if (viewHistoryIndex < viewHistory.length - 1) {
+    viewHistory = viewHistory.slice(0, viewHistoryIndex + 1)
+  }
+  viewHistory.push(entry)
+  if (viewHistory.length > MAX_VIEW_HISTORY) {
+    viewHistory.shift()
+  }
+  viewHistoryIndex = viewHistory.length - 1
+  updateHistoryButtons()
+}
+
+function stepViewHistory(delta) {
+  if (!canStepHistory(delta)) return
+  viewHistoryIndex += delta
+  const entry = viewHistory[viewHistoryIndex]
+  search.value = entry.query
+  lane = entry.lane
+  setHideDone(Boolean(entry.hideDone))
+  cycleId = entry.cycleId
+  folderId = entry.folderId
+  clusterId = entry.clusterId
+  assigneeFilter = entry.assigneeFilter
+  priorityFilter = entry.priorityFilter
+  sortOrder = entry.sortOrder
+  selectedTags = entry.selectedTags.slice()
+  tagMode = entry.tagMode
+  if (el("list-sort")) el("list-sort").value = sortOrder
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  updateHistoryButtons()
+  if (!el("inbox-filter-menu")?.hidden) refreshInboxFilterMenu()
+  void load({ navigate: true, fromHistory: true })
 }
 
 function clearCaches() {
@@ -87,6 +229,8 @@ function syncNavSelection() {
   for (const btn of el("sidebar").querySelectorAll("[data-lane]")) {
     btn.setAttribute("aria-pressed", String(btn.dataset.lane === lane))
   }
+  if (el("toggle-hide-done")) el("toggle-hide-done").setAttribute("aria-pressed", String(Boolean(hideDone)))
+  if (el("filter-hide-done")) el("filter-hide-done").checked = Boolean(hideDone)
   const activePersonKey = assigneeFilter.toLowerCase()
   for (const btn of el("people-nav").querySelectorAll("[data-person]")) {
     btn.setAttribute("aria-pressed", String(btn.dataset.person.toLowerCase() === activePersonKey))
@@ -576,11 +720,12 @@ function syncListFooter() {
 function refreshInboxFilterMenu() {
   renderInboxFilterMenu({
     heading: el("heading")?.textContent || lane,
-    statuses, lanes: lastLanes, lane,
+    statuses, lanes: lastLanes, lane, hideDone,
     people, cycles, folders, clusters, tags, unclusteredCount,
     assignee: assigneeFilter, priority: priorityFilter,
     folderId, cycleId, clusterId, selectedTags, tagMode,
     tagQuery: inboxTagQuery,
+    clusterQuery: inboxClusterQuery,
   })
 }
 
@@ -593,6 +738,7 @@ function closeInboxFilterMenu() {
 
 function clearAllFilters() {
   lane = "All tickets"
+  setHideDone(false)
   cycleId = ""
   folderId = ""
   clusterId = ""
@@ -601,7 +747,9 @@ function clearAllFilters() {
   selectedTags = []
   tagMode = "all"
   inboxTagQuery = ""
+  inboxClusterQuery = ""
   if (el("filter-tag-search")) el("filter-tag-search").value = ""
+  if (el("filter-cluster-search")) el("filter-cluster-search").value = ""
   loadedQuery = undefined
   document.body.dataset.detail = "false"
   void load({ navigate: true })
@@ -1066,6 +1214,7 @@ function clear() {
   signedIn = false
   keepSignedIn = false
   lane = "All tickets"
+  hideDone = false
   cycleId = ""
   folderId = ""
   clusterId = ""
@@ -1075,9 +1224,16 @@ function clear() {
   selectedTags = []
   tagMode = "all"
   inboxTagQuery = ""
+  inboxClusterQuery = ""
+  sidebarClusterQuery = ""
+  viewHistory = []
+  viewHistoryIndex = -1
   search.value = ""
   if (el("list-sort")) el("list-sort").value = "newest"
   if (el("filter-tag-search")) el("filter-tag-search").value = ""
+  if (el("filter-cluster-search")) el("filter-cluster-search").value = ""
+  if (el("sidebar-cluster-search")) el("sidebar-cluster-search").value = ""
+  updateHistoryButtons()
   setStatus("")
   el("refresh").classList.remove("is-loading")
   el("refresh").disabled = false
@@ -1092,11 +1248,11 @@ function clear() {
   renderCycles([], "")
   renderFolders([], "")
   renderTags([], [])
-  renderClusters([], "", 0)
+  renderClusters([], "", 0, "")
   renderContextBar({ cycle: null, folder: null, cluster: null, clusterId: "", tag: null, person: null, editable: false, cycleCount: 0 })
-  renderFilterBar({ lane, cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, priority: "", selectedTags: [], tagMode })
+  renderFilterBar({ lane, hideDone, cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, priority: "", selectedTags: [], tagMode })
   refreshInboxFilterMenu()
-  renderList([], null, { statuses, people })
+  renderList([], null, { statuses, people, sort: sortOrder })
   renderDetail(null)
   syncListFooter()
   updateBrowseButtons()
@@ -1137,7 +1293,7 @@ function restoreTicketSnapshot(snap) {
   rows = snap.rows
   const listWrap = el("list").parentElement
   const scrollTop = listWrap.scrollTop
-  renderList(rows, selected, { statuses, people })
+  renderList(rows, selected, { statuses, people, sort: sortOrder })
   listWrap.scrollTop = scrollTop
   if (snap.ticket && selected === snap.id) {
     currentTicket = snap.ticket
@@ -1211,6 +1367,7 @@ function applyTicketPatch(updated, options = {}) {
       title: currentTicket.title,
       status: currentTicket.status,
       archivedAt: currentTicket.archivedAt,
+      createdAt: currentTicket.createdAt ?? row.createdAt,
       updatedAt: currentTicket.updatedAt,
       assignee: currentTicket.assignee,
       assigneePerson: currentTicket.assigneePerson,
@@ -1223,7 +1380,7 @@ function applyTicketPatch(updated, options = {}) {
       tags: currentTicket.tags ?? row.tags,
       source: currentTicket.source || row.source,
     } : row)
-    renderList(rows, selected, { statuses, people })
+    renderList(rows, selected, { statuses, people, sort: sortOrder })
     listWrap.scrollTop = scrollTop
   }
   renderDetail(currentTicket, detailContext({ preserveState: true, ...options }))
@@ -1293,8 +1450,8 @@ async function select(id, open = true, {
 
 async function load({
   more = false, refresh = false, preserve = false, silent = false, navigate = false,
-  refreshDetail = true, clearCommentDraft = false, clearTagDraft = false, statusMessage = "",
-  limit,
+  fromHistory = false, refreshDetail = true, clearCommentDraft = false, clearTagDraft = false,
+  statusMessage = "", limit,
 } = {}) {
   if (more && (loadingMore || loadingList)) return
   clearTimeout(timer)
@@ -1305,6 +1462,7 @@ async function load({
     loadingMore = false
     jumpingBottom = false
     if (!silent && el("list-sentinel")) el("list-sentinel").hidden = true
+    if (!silent && !fromHistory) recordViewHistory()
   }
   const query = search.value
   const cacheKey = listCacheKey(query)
@@ -1325,7 +1483,7 @@ async function load({
     const prevOrgSig = isSilentPass
       ? JSON.stringify([statuses, people, cycles, folders]) : ""
     const prevRowSig = revalidating
-      ? JSON.stringify(rows.map(r => [r.id, r.status, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
+      ? JSON.stringify(rows.map(r => [r.id, r.status, r.createdAt, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
     if (digest && data.snapshot?.digest && data.snapshot.digest !== digest) clearCaches()
     loadedQuery = query
     account = signedIn = data.account
@@ -1376,7 +1534,7 @@ async function load({
     el("count").textContent = totalCount.toLocaleString()
     const nextRows = more ? [...rows, ...data.rows] : data.rows
     const nextRowSig = revalidating
-      ? JSON.stringify(nextRows.map(r => [r.id, r.status, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
+      ? JSON.stringify(nextRows.map(r => [r.id, r.status, r.createdAt, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
     const rowsChanged = !revalidating || nextRowSig !== prevRowSig || orgChanged
     rows = nextRows
     if (rowsChanged) {
@@ -1386,13 +1544,13 @@ async function load({
       renderCycles(cycles, cycleId)
       renderFolders(folders, folderId)
       renderTags(tags, selectedTags)
-      renderClusters(clusters, clusterId, unclusteredCount)
+      renderClusters(clusters, clusterId, unclusteredCount, sidebarClusterQuery)
       renderContextBar({
         cycle: activeCycle, folder: activeFolder, cluster: activeCluster, clusterId,
         tag: activeTag, person: activePerson, editable, cycleCount: cycles.length,
       })
       renderFilterBar({
-        lane, cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
+        lane, hideDone, cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
         cycleId, folderId, clusterId,
         assignee: assigneeFilter, person: activePerson, priority: priorityFilter,
         selectedTags, tagMode,
@@ -1405,12 +1563,16 @@ async function load({
     const keep = keepCurrent || ((more || refresh || preserve) && inRows)
     const id = (!more && pendingTicketId) ? pendingTicketId : (keep ? selected : rows[0]?.id)
     if (rowsChanged) {
-      renderList(rows, id, { statuses, people })
+      renderList(rows, id, { statuses, people, sort: sortOrder })
       if (isSilentPass || more) listWrap.scrollTop = prevListScroll
       else listWrap.scrollTop = 0
     }
     syncListFooter()
     updateBrowseButtons()
+    if (viewHistory[viewHistoryIndex] && viewHistory[viewHistoryIndex].key === listCacheKey(query)) {
+      viewHistory[viewHistoryIndex].label = describeViewState()
+    }
+    updateHistoryButtons()
     const rolloverNotice = formatRollovers(data.rollovers)
     const notice = [statusMessage, rolloverNotice].filter(Boolean).join(" ")
     if (!isSilentPass || notice) setStatus(notice)
@@ -1475,7 +1637,7 @@ async function load({
 
   try {
     const data = await api("list", {
-      query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter,
+      query, lane, hideDone, cycleId, folderId, clusterId, assignee: assigneeFilter,
       priority: priorityFilter, sort: sortOrder, tags: selectedTags, tagMode,
       offset: more ? rows.length : 0,
       limit: pageLimit,
@@ -1490,7 +1652,7 @@ async function load({
       rows = []
       totalCount = 0
       selected = null
-      renderList([], null, { statuses, people })
+      renderList([], null, { statuses, people, sort: sortOrder })
       renderDetail(null)
       el("count").textContent = "0"
       syncListFooter()
@@ -1623,7 +1785,7 @@ function openRolloverModal(id) {
   rolloverFromId = id
   el("rollover-error").textContent = ""
   el("rollover-note").textContent =
-    `Move incomplete tickets from #${source.number} ${source.name} into another cycle. Completed, canceled and archived tickets stay put.`
+    `Move incomplete tickets from #${source.number} ${source.name} into another cycle. Completed, cancelled and archived tickets stay put.`
   const selectEl = el("rollover-target")
   selectEl.replaceChildren(...targets.map(c => {
     const opt = document.createElement("option")
@@ -1816,8 +1978,21 @@ el("inbox-filter-btn").onclick = () => {
   }
 }
 el("inbox-filter-reset").onclick = () => clearAllFilters()
+el("toggle-hide-done").onclick = () => {
+  setHideDone(!hideDone)
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("filter-hide-done").onchange = event => {
+  setHideDone(event.target.checked)
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
 el("filter-status").onchange = event => {
   lane = event.target.value || "All tickets"
+  if (hideDone && isTerminalLane(lane)) setHideDone(false)
   loadedQuery = undefined
   document.body.dataset.detail = "false"
   void load({ navigate: true })
@@ -1846,11 +2021,41 @@ el("filter-cycle").onchange = event => {
   document.body.dataset.detail = "false"
   void load({ navigate: true })
 }
-el("filter-cluster").onchange = event => {
-  clusterId = event.target.value
+el("filter-cluster-search").oninput = event => {
+  inboxClusterQuery = event.target.value
+  refreshInboxFilterMenu()
+}
+el("inbox-filter-cluster-clear").onclick = () => {
+  if (!clusterId) return
+  clusterId = ""
   loadedQuery = undefined
   document.body.dataset.detail = "false"
   void load({ navigate: true })
+}
+el("inbox-filter-clusters-list").onclick = event => {
+  const btn = event.target.closest("[data-filter-cluster]")
+  if (!btn) return
+  const target = btn.dataset.filterCluster
+  clusterId = clusterId === target ? "" : target
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("sidebar-cluster-search").oninput = event => {
+  sidebarClusterQuery = event.target.value
+  renderClusters(clusters, clusterId, unclusteredCount, sidebarClusterQuery)
+}
+el("sidebar-cluster-search").onkeydown = event => {
+  if (event.key !== "Escape") return
+  event.preventDefault()
+  event.stopPropagation()
+  if (sidebarClusterQuery) {
+    sidebarClusterQuery = ""
+    event.currentTarget.value = ""
+    renderClusters(clusters, clusterId, unclusteredCount, "")
+  } else {
+    event.currentTarget.blur()
+  }
 }
 el("filter-tag-search").oninput = event => {
   inboxTagQuery = event.target.value
@@ -1892,6 +2097,8 @@ el("inbox-filter-menu").addEventListener("keydown", event => {
     sentinelObserver.observe(el("list-sentinel"))
   }
 }
+el("filter-back").onclick = () => stepViewHistory(-1)
+el("filter-forward").onclick = () => stepViewHistory(1)
 el("prev-ticket").onclick = () => stepTicket(-1)
 el("next-ticket").onclick = () => stepTicket(1)
 el("new-ticket").onclick = () => openTicketModal()
@@ -1918,6 +2125,7 @@ el("sidebar").onclick = event => {
   const button = event.target.closest("[data-lane]")
   if (!button) return
   lane = button.dataset.lane
+  if (hideDone && isTerminalLane(lane)) setHideDone(false)
   loadedQuery = undefined
   void load({ navigate: true })
 }
@@ -2022,6 +2230,11 @@ el("context-bar").onclick = async event => {
 }
 
 el("filter-bar").onclick = event => {
+  if (event.target.closest("[data-clear-hide-done]")) {
+    setHideDone(false)
+    loadedQuery = undefined
+    return void load({ navigate: true })
+  }
   if (event.target.closest("[data-clear-status]")) {
     lane = "All tickets"
     loadedQuery = undefined
@@ -2291,8 +2504,11 @@ async function applyPropSelection(field, id, value) {
 }
 
 document.addEventListener("click", event => {
-  if (!event.target.closest(".prop-dropdown")) closePropMenus()
-  if (!event.target.closest(".inbox-filter-wrap")) closeInboxFilterMenu()
+  const path = typeof event.composedPath === "function" ? event.composedPath() : []
+  if (!event.target.closest(".prop-dropdown") &&
+      !path.some(node => node?.classList?.contains?.("prop-dropdown"))) closePropMenus()
+  if (!event.target.closest(".inbox-filter-wrap") &&
+      !path.some(node => node?.classList?.contains?.("inbox-filter-wrap"))) closeInboxFilterMenu()
 })
 
 el("detail").addEventListener("click", async event => {
@@ -2645,6 +2861,7 @@ el("ticket-form").onsubmit = async event => {
     ticketDialog.close()
     if (!uuid && saved?.id) {
       if (lane !== "All tickets" && lane !== saved.status) lane = "All tickets"
+      if (hideDone && isTerminalLane(saved.status)) setHideDone(false)
       selected = saved.id
       document.body.dataset.detail = "true"
       await load({ preserve: true })
@@ -2928,6 +3145,7 @@ manageDialog.addEventListener("click", async event => {
   const viewStatus = event.target.closest("[data-manage-filter-status]")
   if (viewStatus) {
     lane = viewStatus.dataset.manageFilterStatus
+    if (hideDone && isTerminalLane(lane)) setHideDone(false)
     manageDialog.close()
     document.body.dataset.detail = "false"
     return void load()
@@ -3114,6 +3332,20 @@ search.oninput = () => {
 }
 
 document.addEventListener("keydown", async event => {
+  if (!document.querySelector("dialog[open]") &&
+      event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.isComposing) {
+    const inEditable = ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName)
+    if (!inEditable && event.key === "ArrowLeft" && canStepHistory(-1)) {
+      event.preventDefault()
+      stepViewHistory(-1)
+      return
+    }
+    if (!inEditable && event.key === "ArrowRight" && canStepHistory(1)) {
+      event.preventDefault()
+      stepViewHistory(1)
+      return
+    }
+  }
   if (document.querySelector("dialog[open]") ||
       event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
   const inField = event.target !== search &&
@@ -3213,6 +3445,7 @@ el("login").onsubmit = async event => {
     setPasswordVisible(false)
     await submit
     dialog.close()
+    hideDone = readStoredHideDone()
     await load()
   } catch (error) {
     setMessage(!hosted ?

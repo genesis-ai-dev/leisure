@@ -46,7 +46,7 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   aq attach <AQU-###> <file>  Attach a screenshot or file to a ticket
   aq attachment <action>   list, add, download, delete ticket file attachments
   aq search voice rename   Search titles, descriptions, labels and comments
-  aq list [status]         List tickets (filter by status, --project, --assignee, --cycle, --folder, --cluster, --tag)
+  aq list [status]         List tickets (filter by status, --hide-done, --project, --assignee, --cycle, --folder, --cluster, --tag)
   aq next                  Preview eligible Todo work without claiming it
   aq claim [AQU-123]       Take the next eligible Todo ticket, or the one named (Todo → Dispatched)
   aq projects              List projects and ticket counts
@@ -59,7 +59,8 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   aq tags                  List all tags/labels
   aq tag <action> ...      add, remove, create, rename, update, delete
   --remote / --local       Force remote Worker API or local SQLite ledger (default: remote when token is configured)
-  --status / --state <s>   Ticket status (e.g. Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Canceled)
+  --status / --state <s>   Ticket status (e.g. Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Cancelled)
+  --hide-done              Exclude Done, Deployed, Cancelled, Duplicate, and Archived tickets
   --priority <0-4|name>    Ticket priority (None, Urgent, High, Medium, Low)
   --assignee <name>        Ticket assignee (or --unassign to clear)
   --project <name>         Ticket project
@@ -102,7 +103,7 @@ function collectedTags(values) {
 }
 
 async function filteredTickets(db, {
-  query = "", status = "", project = "", assignee = "", cycle, folder, cluster, tags = [], anyTag = false, limit = 20,
+  query = "", status = "", hideDone = false, project = "", assignee = "", cycle, folder, cluster, tags = [], anyTag = false, limit = 20,
 }) {
   const org = await loadOrgState(db)
   const linearItems = query.trim() ? matches(db, query) : indexRows(db)
@@ -113,12 +114,12 @@ async function filteredTickets(db, {
   const clusterId = cluster ? (cluster === "none" ? "none" : findCluster(org.clusters, cluster).id) : ""
   const lane = status || "All tickets"
   const filtered = filterAndPage(items, org, {
-    lane, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
+    lane, hideDone, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
   })
   const picked = []
   for (let offset = 0; offset < filtered.total && (project || assignee || picked.length < limit); offset += 50) {
     const page = offset === 0 ? filtered : filterAndPage(items, org, {
-      lane, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset,
+      lane, hideDone, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset,
     })
     picked.push(...page.items)
   }
@@ -265,6 +266,7 @@ async function runRemoteCli(cmd, args, values, limit) {
     const res = await client.listIssues({
       query,
       status,
+      hideDone: !!values["hide-done"],
       project: values.project,
       assignee: values.assignee,
       cycle: values.cycle,
@@ -821,6 +823,7 @@ async function main() {
       "expect-status": { type: "string" },
       status: { type: "string" },
       state: { type: "string" },
+      "hide-done": { type: "boolean" },
       priority: { type: "string" },
       assignee: { type: "string" },
       unassign: { type: "boolean" },
@@ -991,7 +994,7 @@ async function main() {
     db.exec("BEGIN")
     const tags = collectedTags(values)
     const statusVal = values.status ?? values.state
-    const hasOrgFilters = !!(values.cycle || values.folder || values.cluster || tags.length || values.project || values.assignee)
+    const hasOrgFilters = !!(values.cycle || values.folder || values.cluster || tags.length || values.project || values.assignee || values["hide-done"])
     let info, result
     if (cmd === "list" || cmd === "search") {
       info = meta(db)
@@ -1005,6 +1008,7 @@ async function main() {
       result = await filteredTickets(db, {
         query: cmd === "search" ? args.join(" ") : "",
         status: cmd === "list" ? (args.join(" ").trim() || statusVal || "") : (statusVal || ""),
+        hideDone: !!values["hide-done"],
         project: values.project ?? "",
         assignee: values.assignee ?? "",
         cycle: values.cycle,

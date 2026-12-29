@@ -9,9 +9,10 @@ const DEFAULT_MAX_CLUSTER_SIZE = 25
 const DEFAULT_MAX_NEIGHBORS = 5
 const MAX_GRAPH_NEIGHBORS = 20
 const MAX_EXACT_UPGMA = 150
-const TERMINAL_DEFAULT_STATUSES = new Set(
-  DEFAULT_STATUSES.filter(s => s.category === "done" || s.category === "canceled").map(s => s.name.toLowerCase()),
-)
+const TERMINAL_DEFAULT_STATUSES = new Set([
+  ...DEFAULT_STATUSES.filter(s => s.category === "done" || s.category === "canceled").map(s => s.name.toLowerCase()),
+  "canceled",
+])
 
 const STOPWORDS = new Set([
   "a", "about", "above", "across", "actual", "add", "added", "adding", "after", "again", "against",
@@ -977,7 +978,9 @@ async function loadUnifiedTicketsForClustering(io) {
 
   const terminalStatuses = statusRows.length
     ? new Set(statusRows.filter(s => s.category === "done" || s.category === "canceled").map(s => s.name.toLowerCase()))
-    : TERMINAL_DEFAULT_STATUSES
+    : new Set(TERMINAL_DEFAULT_STATUSES)
+  if (terminalStatuses.has("cancelled")) terminalStatuses.add("canceled")
+  if (terminalStatuses.has("canceled")) terminalStatuses.add("cancelled")
 
   return { tickets: combined, terminalStatuses }
 }
