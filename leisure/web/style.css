@@ -87,10 +87,9 @@ dialog.hosted { --donket-cutout: #ffffff }
 .header-link:hover .external-icon { opacity: 1 }
 .pane-toggles { display: inline-flex; align-items: center; gap: 4px }
 .pane-toggle {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  height: 30px; padding: 0 9px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; border-radius: 8px;
   border: 1px solid #d7deda; background: white; color: var(--muted);
-  font-size: 12px; font-weight: 550; white-space: nowrap;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
 }
 .pane-toggle svg { width: 15px; height: 15px; stroke-width: 1.6 }
@@ -100,7 +99,6 @@ dialog.hosted { --donket-cutout: #ffffff }
 }
 .pane-toggle[aria-expanded=true] .pane-panel-fill { fill: color-mix(in srgb, var(--pine) 22%, transparent) }
 .pane-toggle[aria-expanded=true]:enabled:hover { background: #d4ebdf; color: var(--pine) }
-.pane-toggle-focus { width: 30px; padding: 0 }
 .pane-toggle-focus .compress-icon { display: none }
 .pane-toggle-focus[aria-pressed=true] {
   background: var(--pine); border-color: var(--pine); color: white;
@@ -336,6 +334,7 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 .sort-select-wrap select:hover { background: var(--wash); border-color: #b7c8c2; color: var(--pine) }
 .sort-select-wrap .select-chevron { width: 13px; height: 13px; right: 6px }
 .list-ctrl-right { display: inline-flex; align-items: center; gap: 4px; margin-left: auto }
+.jump-btn { width: 27px; padding: 0; justify-content: center }
 .inbox-filter-menu {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 45;
   width: min(330px, calc(100vw - 36px)); max-height: min(460px, 70vh); overflow: auto;
@@ -409,9 +408,10 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 .browse-btn:disabled { opacity: .38; cursor: default }
 .browse-btn:enabled:hover { background: var(--wash); color: var(--pine); border-color: #b7c8c2 }
 .new-ticket-btn {
-  padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 600;
-  background: var(--pine); color: white; white-space: nowrap;
+  display: inline-grid; place-items: center; width: 26px; height: 26px;
+  border-radius: 6px; background: var(--pine); color: white;
 }
+.new-ticket-btn svg { width: 15px; height: 15px; stroke-width: 2.2 }
 .new-ticket-btn:hover { background: #0d463d; color: white }
 
 .context-bar {
@@ -677,13 +677,11 @@ dl { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 1
 dt { color: var(--muted); padding-top: 0; font-size: 12.5px }
 dd { flex-wrap: wrap; margin: 0; gap: 6px; min-height: 28px }
 dd code { color: var(--muted) }
-.label, .archived, .local-badge {
+.label, .archived {
   font-size: 12px; font-weight: 500; padding: 2px 7px; border-radius: 6px;
   background: #edf1ed; color: #435551;
 }
 .archived { color: #805717; background: #faf0d6 }
-.local-badge { color: var(--pine); background: var(--mint); font-weight: 600 }
-.ticket .local-badge { font-size: 10.5px; padding: 1px 6px }
 .byline-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap }
 
 /* Detail inline Linear-style property pills & custom popover menus */
@@ -1193,11 +1191,6 @@ dialog.hosted::backdrop { background: linear-gradient(160deg, #e4f2eb, #fffefa) 
 .hosted input { margin: 6px 0 16px; font-weight: 400 }
 .hosted #message { color: #75501b }
 .hosted #submit { width: 100%; font-size: 15px; padding-block: 11px; margin-top: 6px }
-
-@media (max-width: 1140px) {
-  .pane-toggle-label { display: none }
-  .pane-toggle { width: 30px; padding: 0 }
-}
 
 @media (max-width: 1000px) {
   .detail-sticky .byline { padding-inline: 20px }

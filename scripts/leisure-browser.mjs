@@ -356,7 +356,9 @@ try {
     .toContainText("0/1")
 
   // Create a native Leisure ticket (AQU-102), preview Markdown, edit, comment, and delete
-  await page.getByRole("button", { name: "+ New ticket" }).click()
+  await expect(page.locator("#new-ticket")).toHaveText("")
+  await expect(page.locator("#new-ticket")).toHaveAttribute("title", "New ticket (C)")
+  await page.getByRole("button", { name: "New ticket" }).click()
   const ticketModal = page.locator("#ticket-dialog")
   await expect(ticketModal).toBeVisible()
   await ticketModal.getByLabel("Title").fill("Ship native Leisure tickets")
@@ -372,7 +374,8 @@ try {
 
   await expect(page.locator("#status")).toContainText("Created AQU-102.")
   await expect(detail.locator(".byline .number")).toHaveText("AQU-102")
-  await expect(detail.locator(".byline .local-badge")).toHaveText("Donket")
+  await expect(detail.locator(".byline .local-badge")).toHaveCount(0)
+  await expect(page.locator("#list .local-badge")).toHaveCount(0)
   await expect(detail.getByRole("link", { name: "Open in Linear" })).toHaveCount(0)
   await expect(detail.getByRole("heading")).toHaveText("Ship native Leisure tickets")
   await expect(detail.locator(".description strong")).toHaveText("custom")
@@ -436,7 +439,7 @@ try {
   await expect(page.locator("#list button[data-id='AQU-101'] .attach-chip")).toHaveText("1")
 
   // Create a new ticket with an attached screenshot right in the ticket modal
-  await page.getByRole("button", { name: "+ New ticket" }).click()
+  await page.getByRole("button", { name: "New ticket" }).click()
   await expect(ticketModal).toBeVisible()
   await ticketModal.getByLabel("Title").fill("Ticket created with screenshot")
   await ticketModal.locator("#ticket-attachment-input").setInputFiles({

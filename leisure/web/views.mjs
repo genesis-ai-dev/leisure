@@ -1570,7 +1570,6 @@ export function renderList(rows, selected, { statuses = [], people = [], sort = 
     if (row.id === selected) button.setAttribute("aria-current", "true")
     const header = el("span", "row")
     header.append(marker(row.status, statuses), el("span", "number", row.id))
-    if (row.source === "leisure") header.append(el("span", "local-badge", "Donket"))
     if (row.archivedAt) header.append(el("span", "archived", "Archived"))
     const stamp = date(showCreated ? (row.createdAt ?? row.updatedAt) : row.updatedAt, true)
     if (showCreated && row.createdAt && stamp.title) stamp.title = `Created ${stamp.title}`
@@ -2130,7 +2129,6 @@ export function renderDetail(ticket, context = {}) {
   const sticky = el("div", "detail-sticky")
   const header = el("div", "row byline")
   header.append(el("span", "number", ticket.id))
-  if (isLocal) header.append(el("span", "local-badge", "Donket"))
   if (ticket.archivedAt) header.append(el("span", "archived", "Archived"))
   if (context.editable) {
     const actions = el("div", "byline-actions")

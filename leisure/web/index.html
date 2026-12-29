@@ -88,7 +88,6 @@
             <path class="pane-panel-fill" d="M4.7 3.5h3.1v13H4.7a2.2 2.2 0 0 1-2.2-2.2V5.7a2.2 2.2 0 0 1 2.2-2.2Z"/>
             <line x1="7.8" y1="3.5" x2="7.8" y2="16.5"/>
           </svg>
-          <span class="pane-toggle-label">Sidebar</span>
         </button>
         <button id="toggle-inbox" type="button" class="pane-toggle" aria-controls="inbox" aria-expanded="true"
           title="Hide ticket list (])" aria-label="Hide ticket list">
@@ -98,7 +97,6 @@
             <line x1="7.2" y1="3.5" x2="7.2" y2="16.5"/>
             <line x1="12.4" y1="3.5" x2="12.4" y2="16.5"/>
           </svg>
-          <span class="pane-toggle-label">Ticket list</span>
         </button>
         <button id="toggle-fullscreen" type="button" class="pane-toggle pane-toggle-focus" aria-pressed="false"
           title="Maximize ticket (F)" aria-label="Maximize ticket">
@@ -548,7 +546,9 @@
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 5v10m0 0-4-4m4 4 4-4"/></svg>
             </button>
           </span>
-          <button id="new-ticket" class="new-ticket-btn" title="New ticket (C)" hidden>+ New ticket</button>
+          <button id="new-ticket" type="button" class="new-ticket-btn" title="New ticket (C)" aria-label="New ticket" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
+          </button>
         </span>
       </div>
       <div class="list-controls">
@@ -650,11 +650,9 @@
         <span class="list-ctrl-right">
           <button id="jump-top" type="button" class="list-ctrl-btn jump-btn" title="Back to top" aria-label="Back to top" hidden>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12M10 15.5V7.5m0 0-3.5 3.5M10 7.5l3.5 3.5"/></svg>
-            <span class="list-ctrl-label">Top</span>
           </button>
           <button id="jump-bottom" type="button" class="list-ctrl-btn jump-btn" title="Go to bottom" aria-label="Go to bottom" disabled>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 15.5h12M10 4.5v8m0 0-3.5-3.5M10 12.5l3.5-3.5"/></svg>
-            <span class="list-ctrl-label">Bottom</span>
           </button>
         </span>
       </div>
