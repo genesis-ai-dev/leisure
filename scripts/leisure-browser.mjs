@@ -268,6 +268,18 @@ try {
   const emptyCycleBox = await detail.locator("[data-prop-trigger='cycle'] .cycle-dot.is-empty").boundingBox()
   expect(emptyCycleBox.width).toBeLessThanOrEqual(16)
   expect(emptyCycleBox.height).toBeLessThanOrEqual(16)
+  // Wide two-letter initials fit on a single line inside the assignee avatar circle
+  const avatarFit = await detail.locator("[data-prop-trigger='assignee'] .avatar").evaluate(node => {
+    const prev = node.textContent
+    node.textContent = "RW"
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const rects = range.getClientRects()
+    const ok = rects.length === 1 && node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight
+    node.textContent = prev
+    return { ok, lines: rects.length, sw: node.scrollWidth, cw: node.clientWidth }
+  })
+  expect(avatarFit.ok).toBe(true)
   await chooseProp("Cycle", /#1 Winter Sprint/)
   await chooseProp("Folder", "Platform")
   await detail.getByLabel("Add tag").fill("urgent")
@@ -393,6 +405,11 @@ try {
   await expect(detail.locator(".entry .prose strong")).toHaveText("native")
 
   // Edit title and priority via modal, then delete with two-step confirm
+  await expect(detail.locator(".byline-actions button")).toHaveText(["", "", "", ""])
+  await expect(detail.locator(".byline-actions [data-attach-trigger]")).toHaveAttribute("title", "Attach files")
+  await expect(detail.locator(".byline-actions [data-edit-ticket]")).toHaveAttribute("title", "Edit ticket")
+  await expect(detail.locator(".byline-actions [data-toggle-archive-ticket]")).toHaveAttribute("title", "Archive ticket")
+  await expect(detail.locator(".byline-actions [data-delete-ticket]")).toHaveAttribute("title", "Delete ticket")
   await detail.getByRole("button", { name: "Edit" }).click()
   await expect(ticketModal).toBeVisible()
   await expect(ticketModal.getByLabel("Priority")).toHaveValue("1")
@@ -555,6 +572,9 @@ try {
   await page.locator("#people-nav").getByRole("button", { name: /mthomas/ }).click()
   await expect(page.locator("#list button")).toHaveCount(1)
   await expect(page.locator("#filter-bar")).toContainText("Assignee: mthomas")
+  await expect(page.locator("#context-bar .context-actions button")).toHaveText(["", ""])
+  await expect(page.locator("#context-bar .context-actions [data-edit-person-id]")).toHaveAttribute("title", "Edit person")
+  await expect(page.locator("#context-bar .context-actions [data-delete-person]")).toHaveAttribute("title", "Delete person")
   await page.locator("#filter-bar").getByRole("button", { name: "Clear filters" }).click()
 
   // Automatic Clusters sidebar, search, filtering, and Analyze panel workflow

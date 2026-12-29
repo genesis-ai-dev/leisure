@@ -310,6 +310,35 @@ function paperclipIcon(className = "attach-icon") {
     className)
 }
 
+function editIcon(className = "") {
+  return icon("M13.6 3.7a1.8 1.8 0 0 1 2.6 2.6L7.3 15.2 3.5 16.5l1.3-3.8ZM11.8 5.5l2.7 2.7", className)
+}
+
+function archiveIcon(unarchive = false, className = "") {
+  return icon(
+    unarchive
+      ? "M2.5 4h15v3.5h-15zM4 7.5v8.5h12V7.5M10 14V9.5m0 0-2 2m2-2 2 2"
+      : "M2.5 4h15v3.5h-15zM4 7.5v8.5h12V7.5M8 11h4",
+    className,
+  )
+}
+
+function trashIcon(className = "") {
+  return icon(
+    "M4 5.5h12M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M6 5.5l.7 10.2a1.3 1.3 0 0 0 1.3 1.3h4a1.3 1.3 0 0 0 1.3-1.3L14 5.5M8.5 9v4.5M11.5 9v4.5",
+    className,
+  )
+}
+
+function iconActionButton({ iconNode, label, title = label, className = "" }) {
+  const btn = el("button", "mini-btn icon-btn" + (className ? " " + className : ""))
+  btn.type = "button"
+  btn.title = title
+  btn.setAttribute("aria-label", label)
+  btn.append(iconNode)
+  return btn
+}
+
 export function formatFileSize(bytes) {
   const n = Number(bytes ?? 0)
   if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, Math.round(n))} B`
@@ -799,14 +828,14 @@ export function renderContextBar({
     top.append(el("span", "context-dates", ticketCountLabel(person.count ?? 0)))
     if (editable) {
       const actions = el("div", "context-actions")
-      const editBtn = el("button", "mini-btn", "Edit")
-      editBtn.type = "button"
+      const editBtn = iconActionButton({ iconNode: editIcon(), label: "Edit", title: "Edit person" })
       if (person.id) editBtn.dataset.editPersonId = person.id
       else editBtn.dataset.editPersonName = person.username
       actions.append(editBtn)
       if (person.id) {
-        const delBtn = el("button", "mini-btn danger", "Delete")
-        delBtn.type = "button"
+        const delBtn = iconActionButton({
+          iconNode: trashIcon(), label: "Delete", title: "Delete person", className: "danger",
+        })
         delBtn.dataset.deletePerson = person.id
         actions.append(delBtn)
       }
@@ -822,15 +851,18 @@ export function renderContextBar({
     )
     if (editable) {
       const actions = el("div", "context-actions")
-      const editBtn = el("button", "mini-btn", "Edit")
+      const editBtn = iconActionButton({ iconNode: editIcon(), label: "Edit", title: "Edit cycle" })
       editBtn.dataset.editCycle = cycle.id
       actions.append(editBtn)
       if (cycleCount > 1) {
         const rollBtn = el("button", "mini-btn", "Roll over")
+        rollBtn.type = "button"
         rollBtn.dataset.rolloverCycle = cycle.id
         actions.append(rollBtn)
       }
-      const delBtn = el("button", "mini-btn danger", "Delete")
+      const delBtn = iconActionButton({
+        iconNode: trashIcon(), label: "Delete", title: "Delete cycle", className: "danger",
+      })
       delBtn.dataset.deleteCycle = cycle.id
       actions.append(delBtn)
       top.append(actions)
@@ -854,9 +886,11 @@ export function renderContextBar({
     top.append(folderIcon(folder.color), el("strong", "", folder.name))
     if (editable) {
       const actions = el("div", "context-actions")
-      const editBtn = el("button", "mini-btn", "Edit")
+      const editBtn = iconActionButton({ iconNode: editIcon(), label: "Edit", title: "Edit folder" })
       editBtn.dataset.editFolder = folder.id
-      const delBtn = el("button", "mini-btn danger", "Delete")
+      const delBtn = iconActionButton({
+        iconNode: trashIcon(), label: "Delete", title: "Delete folder", className: "danger",
+      })
       delBtn.dataset.deleteFolder = folder.id
       actions.append(editBtn, delBtn)
       top.append(actions)
@@ -920,13 +954,14 @@ export function renderContextBar({
     )
     if (editable) {
       const actions = el("div", "context-actions")
-      const editBtn = el("button", "mini-btn", "Edit")
+      const editBtn = iconActionButton({ iconNode: editIcon(), label: "Edit", title: "Edit tag" })
       editBtn.dataset.editTag = tag.name
       actions.append(editBtn)
       if (tag.source === "custom" || tag.source === "both" || tag.defined) {
-        const label = tag.source === "custom" ? "Delete"
-          : tag.source === "both" ? "Remove custom" : "Reset color"
-        const delBtn = el("button", "mini-btn danger", label)
+        const delBtn = tag.source === "custom"
+          ? iconActionButton({ iconNode: trashIcon(), label: "Delete", title: "Delete tag", className: "danger" })
+          : el("button", "mini-btn danger", tag.source === "both" ? "Remove custom" : "Reset color")
+        delBtn.type = "button"
         delBtn.dataset.deleteTag = tag.name
         actions.append(delBtn)
       }
@@ -2132,22 +2167,30 @@ export function renderDetail(ticket, context = {}) {
   if (ticket.archivedAt) header.append(el("span", "archived", "Archived"))
   if (context.editable) {
     const actions = el("div", "byline-actions")
-    const attachBtn = el("button", "mini-btn attach-byline-btn")
-    attachBtn.type = "button"
+    const attachBtn = iconActionButton({
+      iconNode: paperclipIcon(""), label: "Attach", title: "Attach files",
+    })
     attachBtn.dataset.attachTrigger = ticket.id
-    attachBtn.append(paperclipIcon("attach-btn-icon"), "Attach")
-    const editBtn = el("button", "mini-btn", "Edit")
-    editBtn.type = "button"
+    const editBtn = iconActionButton({
+      iconNode: editIcon(), label: "Edit", title: "Edit ticket",
+    })
     editBtn.dataset.editTicket = ticket.id
-    const archiveBtn = el("button", "mini-btn", ticket.archivedAt ? "Unarchive" : "Archive")
-    archiveBtn.type = "button"
+    const archived = !!ticket.archivedAt
+    const archiveBtn = iconActionButton({
+      iconNode: archiveIcon(archived),
+      label: archived ? "Unarchive" : "Archive",
+      title: archived ? "Unarchive ticket" : "Archive ticket",
+    })
     archiveBtn.dataset.toggleArchiveTicket = ticket.id
-    archiveBtn.dataset.archived = String(!!ticket.archivedAt)
+    archiveBtn.dataset.archived = String(archived)
     actions.append(attachBtn, editBtn, archiveBtn)
     if (isLocal) {
       const confirming = context.confirmDeleteTicket === ticket.id
-      const delBtn = el("button", "mini-btn danger" + (confirming ? " confirming" : ""),
-        confirming ? "Confirm delete" : "Delete")
+      const delBtn = confirming
+        ? el("button", "mini-btn danger confirming", "Confirm delete")
+        : iconActionButton({
+          iconNode: trashIcon(), label: "Delete", title: "Delete ticket", className: "danger",
+        })
       delBtn.type = "button"
       delBtn.dataset.deleteTicket = ticket.id
       actions.append(delBtn)
