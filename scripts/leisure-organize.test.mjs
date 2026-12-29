@@ -633,6 +633,28 @@ describe("Cycles, Folders and Unified Tags", () => {
       expect(page.total).toBe(1)
       expect(page.rows[0].assigneePerson).toMatchObject({ username: "qa_lead", avatar: pngAvatar })
       expect(page.statuses.map(s => s.name)).toContain("QA Signoff")
+
+      // Hosted D1 batched status reorder by explicit ids persists cleanly
+      const origIds = page.statuses.map(s => s.id)
+      const swappedIds = [origIds[1], origIds[0], ...origIds.slice(2)]
+      const reorderRes = await call("/statuses", { action: "reorder", ids: swappedIds })
+      expect(reorderRes.status).toBe(200)
+      const reordered = await reorderRes.json()
+      expect(reordered.map(s => s.id)).toEqual(swappedIds)
+      const pageAfter = await (await call("/list", {})).json()
+      expect(pageAfter.statuses.map(s => s.id)).toEqual(swappedIds)
+
+      // Priority filtering, sort order, and custom page limit on /list
+      const pHigh = await (await call("/ticket", {
+        action: "create", title: "Urgent follow-up", priority: 1,
+      })).json()
+      const urgentOnly = await (await call("/list", { priority: "1" })).json()
+      expect(urgentOnly.rows.map(r => r.id)).toEqual([pHigh.id])
+      const oldestFirst = await (await call("/list", { sort: "oldest", limit: 1 })).json()
+      expect(oldestFirst.total).toBe(2)
+      expect(oldestFirst.rows.map(r => r.id)).toEqual(["AQU-10"])
+      const byPriority = await (await call("/list", { sort: "priority" })).json()
+      expect(byPriority.rows.map(r => r.id)).toEqual([pHigh.id, "AQU-10"])
     } finally {
       hosted.close()
     }

@@ -252,6 +252,13 @@ function adapter(db) {
         const results = await db.batch(queries.map(sql => db.prepare(sql)))
         return results.map(res => res.results ?? [])
       },
+      batchRun: async statements => {
+        if (!statements.length) return []
+        return await db.batch(statements.map(([sql, ...args]) => {
+          const stmt = db.prepare(sql)
+          return args.length ? stmt.bind(...args) : stmt
+        }))
+      },
     }
   }
   return {
@@ -260,6 +267,7 @@ function adapter(db) {
     first: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,
     run: async (sql, ...args) => db.prepare(sql).run(...args),
     batchAll: async queries => queries.map(sql => db.prepare(sql).all()),
+    batchRun: async statements => statements.map(([sql, ...args]) => db.prepare(sql).run(...args)),
   }
 }
 
@@ -614,12 +622,10 @@ async function ensureStatusesSeeded(io, now = Date.now()) {
   const countRow = await io.first("SELECT COUNT(*) AS n FROM statuses")
   if (Number(countRow?.n ?? 0) > 0) return
   const createdAt = new Date(now).toISOString()
-  for (const s of DEFAULT_STATUSES) {
-    await io.run(
-      "INSERT OR IGNORE INTO statuses (id,name,category,color,position,created_at) VALUES (?,?,?,?,?,?)",
-      s.id, s.name, s.category, s.color, s.position, createdAt,
-    )
-  }
+  await io.batchRun(DEFAULT_STATUSES.map(s => [
+    "INSERT OR IGNORE INTO statuses (id,name,category,color,position,created_at) VALUES (?,?,?,?,?,?)",
+    s.id, s.name, s.category, s.color, s.position, createdAt,
+  ]))
 }
 
 export async function listStatuses(db) {
@@ -694,16 +700,23 @@ export async function updateStatus(db, input, now = Date.now()) {
 
 export async function reorderStatuses(db, input, now = Date.now()) {
   const io = adapter(db)
-  await ensureStatusesSeeded(io, now)
-  const current = await io.all(
+  let current = await io.all(
     "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  if (!current.length) {
+    const createdAt = new Date(now).toISOString()
+    await io.batchRun(DEFAULT_STATUSES.map(s => [
+      "INSERT OR IGNORE INTO statuses (id,name,category,color,position,created_at) VALUES (?,?,?,?,?,?)",
+      s.id, s.name, s.category, s.color, s.position, createdAt,
+    ]))
+    current = DEFAULT_STATUSES.map(s => ({ ...s, created_at: createdAt }))
+  }
+  const byId = new Map(current.map(r => [r.id, r]))
   let orderedIds
   if (Array.isArray(input?.ids) && input.ids.length) {
-    const known = new Set(current.map(r => r.id))
     const seen = new Set()
     orderedIds = []
     for (const rawId of input.ids) {
-      if (typeof rawId !== "string" || !known.has(rawId) || seen.has(rawId)) continue
+      if (typeof rawId !== "string" || !byId.has(rawId) || seen.has(rawId)) continue
       seen.add(rawId)
       orderedIds.push(rawId)
     }
@@ -722,10 +735,15 @@ export async function reorderStatuses(db, input, now = Date.now()) {
       ;[orderedIds[idx], orderedIds[target]] = [orderedIds[target], orderedIds[idx]]
     }
   }
+  const updates = []
   for (let i = 0; i < orderedIds.length; i++) {
-    await io.run("UPDATE statuses SET position=? WHERE id=?", i, orderedIds[i])
+    const row = byId.get(orderedIds[i])
+    if (Number(row?.position) !== i) {
+      updates.push(["UPDATE statuses SET position=? WHERE id=?", i, orderedIds[i]])
+    }
   }
-  return await listStatuses(db)
+  if (updates.length) await io.batchRun(updates)
+  return orderedIds.map((id, position) => formatStatusRow({ ...byId.get(id), position }))
 }
 
 export async function deleteStatus(db, input, now = Date.now()) {
@@ -763,10 +781,14 @@ export async function deleteStatus(db, input, now = Date.now()) {
   }
   await io.run("DELETE FROM statuses WHERE id=?", existing.id)
   const remaining = await io.all(
-    "SELECT id FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+    "SELECT id,position FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC")
+  const updates = []
   for (let i = 0; i < remaining.length; i++) {
-    await io.run("UPDATE statuses SET position=? WHERE id=?", i, remaining[i].id)
+    if (Number(remaining[i].position) !== i) {
+      updates.push(["UPDATE statuses SET position=? WHERE id=?", i, remaining[i].id])
+    }
   }
+  if (updates.length) await io.batchRun(updates)
   return { id: existing.id, name: existing.name, deleted: true }
 }
 
@@ -1178,15 +1200,48 @@ export function normalizeTagFilter(tags) {
   return result
 }
 
+function normalizePriorityNum(raw) {
+  if (raw == null || raw === "") return 0
+  if (typeof raw === "object") return normalizePriorityNum(raw.value ?? raw.name)
+  if (typeof raw === "number") return Number.isInteger(raw) && raw >= 0 && raw <= 4 ? raw : 0
+  const str = String(raw).trim().toLowerCase()
+  const names = ["none", "urgent", "high", "medium", "low"]
+  const idx = names.indexOf(str)
+  if (idx >= 0) return idx
+  const num = Number(str)
+  return Number.isInteger(num) && num >= 0 && num <= 4 ? num : 0
+}
+
+function parsePriorityFilter(raw) {
+  if (raw == null || raw === "") return null
+  if (typeof raw === "number") {
+    if (Number.isInteger(raw) && raw >= 0 && raw <= 4) return raw
+    throw orgError("Invalid priority filter")
+  }
+  if (typeof raw !== "string") throw orgError("Invalid priority filter")
+  const str = raw.trim().toLowerCase()
+  if (!str) return null
+  const names = ["none", "urgent", "high", "medium", "low"]
+  const idx = names.indexOf(str)
+  if (idx >= 0) return idx
+  const num = Number(str)
+  if (Number.isInteger(num) && num >= 0 && num <= 4) return num
+  throw orgError("Invalid priority filter")
+}
+
 export function filterAndPage(items, org, {
   lane = "All tickets", cycleId = "", folderId = "", clusterId = "",
-  tags = [], tagMode = "all", assignee = "", offset = 0,
+  tags = [], tagMode = "all", assignee = "", priority = "", sort = "newest",
+  offset = 0, limit = 50,
 } = {}) {
   if (typeof cycleId !== "string" || cycleId.length > 64) throw orgError("Invalid cycle filter")
   if (typeof folderId !== "string" || folderId.length > 64) throw orgError("Invalid folder filter")
   if (typeof clusterId !== "string" || clusterId.length > 100) throw orgError("Invalid cluster filter")
   if (typeof assignee !== "string" || assignee.length > 100) throw orgError("Invalid assignee filter")
   if (!["all", "any"].includes(tagMode)) throw orgError("Invalid tag filter mode")
+  if (!["newest", "oldest", "updated", "priority"].includes(sort)) throw orgError("Invalid sort order")
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw orgError("Invalid page limit")
+  const priorityFilter = parsePriorityFilter(priority)
   const tagKeys = normalizeTagFilter(tags)
   const assigneeFilter = assignee.trim()
   const assigneeTargetPerson = assigneeFilter && assigneeFilter.toLowerCase() !== "none"
@@ -1299,6 +1354,9 @@ export function filterAndPage(items, org, {
         continue
       }
     }
+    if (priorityFilter !== null && normalizePriorityNum(item.priority) !== priorityFilter) {
+      continue
+    }
     if (tagKeys.length) {
       const present = new Set(itemTags.map(t => t.name.toLowerCase()))
       const ok = tagMode === "any"
@@ -1309,7 +1367,20 @@ export function filterAndPage(items, org, {
     matched.push(item)
   }
 
-  const page = pageOf(matched, lane, offset, statusList.map(s => s.name))
+  if (sort === "oldest") {
+    matched.sort((a, b) => a.number - b.number)
+  } else if (sort === "updated") {
+    matched.sort((a, b) =>
+      (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || b.number - a.number)
+  } else if (sort === "priority") {
+    const rank = raw => {
+      const n = normalizePriorityNum(raw)
+      return n === 0 ? 99 : n
+    }
+    matched.sort((a, b) => rank(a.priority) - rank(b.priority) || b.number - a.number)
+  }
+
+  const page = pageOf(matched, lane, offset, statusList.map(s => s.name), limit)
   const statuses = statusList.map(s => ({
     ...s,
     count: statusCounts.get(s.name.toLowerCase()) ?? 0,

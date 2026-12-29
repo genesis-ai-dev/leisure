@@ -147,17 +147,21 @@ async function brief(db, { id, digest }, links) {
 
 async function list(db, {
   query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
-  tags = [], tagMode = "all", offset = 0, digest,
+  priority = "", sort = "newest", tags = [], tagMode = "all", offset = 0, limit = 50, digest,
 }, { keepSignedIn = false, token = "" } = {}, links = {}) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
-      !Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !digest)) return reply(400)
+      !Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
+      (offset > 0 && !digest)) return reply(400)
   const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
   if ((query.trim() && !terms.length) || terms.length > 40) return reply(400)
   // Read the manifest and matching numbers together. Only the selected page
   // needs title/assignee fields. Exact ticket IDs go directly to the primary key.
   const number = /^AQU-([1-9]\d{0,9})$/i.exec(query.trim())?.[1]
   const index = "SELECT number,uuid,status,archived,json_extract(payload,'$.assignee') AS assignee," +
-    "json_extract(payload,'$.labels') AS labels FROM tickets WHERE " + published
+    "json_extract(payload,'$.labels') AS labels," +
+    "COALESCE(json_extract(payload,'$.priority.value'),json_extract(payload,'$.priority'),0) AS priority," +
+    "json_extract(payload,'$.updatedAt') AS updatedAt FROM tickets WHERE " + published
   let lookup
   if (number) {
     lookup = db.prepare(index + " AND number=?").bind(Number(number))
@@ -188,7 +192,7 @@ async function list(db, {
   let page, items
   try {
     ({ items, ...page } = filterAndPage(combined, org, {
-      lane, cycleId, folderId, clusterId, assignee, tags, tagMode, offset,
+      lane, cycleId, folderId, clusterId, assignee, priority, sort, tags, tagMode, offset, limit,
     }))
     delete page.numbers
   } catch (err) {

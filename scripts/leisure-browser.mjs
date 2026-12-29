@@ -109,8 +109,45 @@ try {
   await expect(detail.locator("details[open] time").last()).toBeVisible()
   await detail.getByRole("button", { name: /AQU-3/ }).click()
   await expect(detail.getByRole("heading")).toHaveText("Offline notebook 3")
-  await page.getByRole("button", { name: /Show more/ }).click()
+  // Endless scroll replaces the "Show more tickets" button
+  await expect(page.getByRole("button", { name: /Show more/ })).toHaveCount(0)
+  await expect(page.locator("#list button")).toHaveCount(50)
+  await page.locator(".results").evaluate(node => { node.scrollTop = node.scrollHeight })
   await expect(page.locator("#list button")).toHaveCount(56)
+  // Reload and verify one-click "Go to bottom" loads remaining tickets and scrolls to bottom
+  await page.reload()
+  await expect(page.locator("#list button")).toHaveCount(50)
+  await page.getByRole("button", { name: "Go to bottom" }).click()
+  await expect(page.locator("#list button")).toHaveCount(56)
+  await expect(page.getByRole("button", { name: "Back to top" })).toBeVisible()
+  const atBottom = await page.locator(".results").evaluate(
+    node => node.scrollTop + node.clientHeight >= node.scrollHeight - 4,
+  )
+  expect(atBottom).toBe(true)
+  await page.getByRole("button", { name: "Back to top" }).click()
+
+  // Header filter popover (within current lane/box) + sort controls
+  await page.locator("#list-sort").selectOption("oldest")
+  await expect(page.locator("#list button").first()).toHaveAttribute("data-id", "AQU-1")
+  await page.locator("#list-sort").selectOption("newest")
+  await expect(page.locator("#list button").first()).toHaveAttribute("data-id", "AQU-101")
+
+  await page.locator("#inbox-filter-btn").click()
+  const filterMenu = page.locator("#inbox-filter-menu")
+  await expect(filterMenu).toBeVisible()
+  await filterMenu.getByLabel("Assignee").selectOption("Ada")
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await expect(page.locator("#inbox-filter-count")).toHaveText("1")
+  await expect(page.locator("#filter-bar")).toContainText("Assignee: Ada")
+  await filterMenu.getByRole("button", { name: "Reset" }).click()
+  await expect(page.locator("#list button")).toHaveCount(50)
+  await expect(page.locator("#inbox-filter-count")).toBeHidden()
+  await filterMenu.getByLabel("Assignee").selectOption("none")
+  await expect(page.locator("#filter-bar")).toContainText("Assignee: Unassigned")
+  await filterMenu.getByRole("button", { name: "Reset" }).click()
+  await page.keyboard.press("Escape")
+  await expect(filterMenu).toBeHidden()
+
   await page.keyboard.press("/")
   const search = page.getByRole("searchbox")
   await expect(search).toBeFocused()
@@ -373,6 +410,15 @@ try {
   await chooseProp("Priority", "High")
   await expect(detail.getByRole("button", { name: "Priority", exact: true })).toHaveAttribute("data-value", "2")
 
+  // Filter by Priority right from the inbox header popover
+  await page.locator("#inbox-filter-btn").click()
+  await page.locator("#filter-priority").selectOption("2")
+  await expect(page.locator("#filter-bar")).toContainText("Priority: High")
+  await expect(page.locator("#list button")).toHaveCount(1)
+  await expect(page.locator("#list button").first()).toHaveAttribute("data-id", "AQU-101")
+  await page.locator("#inbox-filter-reset").click()
+  await page.keyboard.press("Escape")
+
   // Remove a Linear-synced tag directly from the ticket's tag list
   await expect(detail.getByRole("button", { name: "Remove tag LinearSync" })).toBeVisible()
   await detail.getByRole("button", { name: "Remove tag LinearSync" }).click()
@@ -480,7 +526,81 @@ try {
   await codeReviewRow.getByRole("button", { name: "Delete" }).click()
   await codeReviewRow.getByRole("button", { name: "Confirm delete" }).click()
   await expect(manageModal).not.toContainText("Code Review")
+
+  // Verify instant optimistic status reorder, Donket loading spinner while saving, and coalesced rapid clicks
+  let releaseStatusReorder = null
+  let statusReorderCalls = 0
+  await page.route("**/statuses", async route => {
+    const body = route.request().postDataJSON?.()
+    if (body?.action === "reorder") {
+      statusReorderCalls++
+      if (statusReorderCalls === 1) {
+        await new Promise(resolve => { releaseStatusReorder = resolve })
+      }
+    }
+    await route.continue()
+  })
+  const initialStatusOrder = await manageModal.locator("#manage-list .manage-item strong").allTextContents()
+  const targetStatus = initialStatusOrder[2]
+  await manageModal.getByRole("button", { name: `Move ${targetStatus} up` }).click()
+  // Optimistically moves immediately before server responds, while showing the Donket spinner
+  await expect(manageModal.locator("#manage-list .manage-item strong").nth(1)).toHaveText(targetStatus)
+  await expect(page.locator("#sidebar [data-lane] .lane-name").nth(2)).toHaveText(targetStatus)
+  await expect(manageModal.locator("#manage-busy")).toBeVisible()
+  await expect(manageModal.locator("#manage-busy .donket-spinner")).toBeVisible()
+  // Second rapid click while first request is still in-flight moves immediately to top
+  await manageModal.getByRole("button", { name: `Move ${targetStatus} up` }).click()
+  await expect(manageModal.locator("#manage-list .manage-item strong").first()).toHaveText(targetStatus)
+  releaseStatusReorder?.()
+  await expect(manageModal.locator("#manage-busy")).toBeHidden()
+  // Restore original position cleanly
+  await manageModal.getByRole("button", { name: `Move ${targetStatus} down` }).click()
+  await manageModal.getByRole("button", { name: `Move ${targetStatus} down` }).click()
+  await expect(manageModal.locator("#manage-busy")).toBeHidden()
+  await expect(manageModal.locator("#manage-list .manage-item strong").nth(2)).toHaveText(targetStatus)
+  await page.unroute("**/statuses")
   await manageModal.getByRole("button", { name: "Close" }).click()
+
+  // Collapsible sidebar and ticket list panes for near-fullscreen ticket viewing
+  const baseReaderWidth = (await page.locator(".reader").boundingBox()).width
+  await page.getByRole("button", { name: "Hide sidebar" }).click()
+  await expect(page.locator("#rail")).toBeHidden()
+  await expect(page.locator("#inbox")).toBeVisible()
+  const noRailWidth = (await page.locator(".reader").boundingBox()).width
+  expect(noRailWidth).toBeGreaterThan(baseReaderWidth)
+
+  await page.getByRole("button", { name: "Hide ticket list" }).click()
+  await expect(page.locator("#inbox")).toBeHidden()
+  await expect(page.getByRole("button", { name: "Restore panels" })).toHaveAttribute("aria-pressed", "true")
+  const fullReaderWidth = (await page.locator(".reader").boundingBox()).width
+  expect(fullReaderWidth).toBeGreaterThan(noRailWidth)
+  expect(fullReaderWidth).toBeGreaterThanOrEqual(page.viewportSize().width - 4)
+
+  // Stepping tickets still works while ticket list is hidden
+  const currentNum = await detail.locator(".byline .number").textContent()
+  await detail.locator("[data-step-ticket='1']").click()
+  await expect(detail.locator(".byline .number")).not.toHaveText(currentNum)
+  await detail.locator("[data-step-ticket='-1']").click()
+  await expect(detail.locator(".byline .number")).toHaveText(currentNum)
+
+  // Keyboard shortcuts restore and toggle panes cleanly
+  await page.keyboard.press("f")
+  await expect(page.locator("#rail")).toBeVisible()
+  await expect(page.locator("#inbox")).toBeVisible()
+  await page.keyboard.press("[")
+  await expect(page.locator("#rail")).toBeHidden()
+  await page.keyboard.press("f")
+  await expect(page.locator("#rail")).toBeHidden()
+  await expect(page.locator("#inbox")).toBeHidden()
+  await page.keyboard.press("f")
+  await expect(page.locator("#rail")).toBeHidden()
+  await expect(page.locator("#inbox")).toBeVisible()
+  await page.keyboard.press("[")
+  await expect(page.locator("#rail")).toBeVisible()
+  await page.keyboard.press("]")
+  await expect(page.locator("#inbox")).toBeHidden()
+  await page.keyboard.press("]")
+  await expect(page.locator("#inbox")).toBeVisible()
 
   await page.setViewportSize({ width: 375, height: 740 })
   await page.locator("#list button").first().click()

@@ -53,16 +53,17 @@ export function decisions() {
 
 async function browse(db, {
   query = "", lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assignee = "",
-  tags = [], tagMode = "all", offset = 0,
+  priority = "", sort = "newest", tags = [], tagMode = "all", offset = 0, limit = 50,
 }) {
   if (typeof query !== "string" || query.length > 512 || typeof lane !== "string" ||
-      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid search")
+      !Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error("Invalid search")
   const linearFound = query.trim() ? matches(db, query) : indexRows(db)
   const localFound = query.trim() ? await searchLocalIndexRows(db, query) : await localIndexRows(db)
   const found = mergeIndexRows(linearFound, localFound)
   const org = await loadOrgState(db)
   const { items, ...page } = filterAndPage(found, org, {
-    lane, cycleId, folderId, clusterId, assignee, tags, tagMode, offset,
+    lane, cycleId, folderId, clusterId, assignee, priority, sort, tags, tagMode, offset, limit,
   })
   delete page.numbers
   const localUuids = items.filter(i => i.source === "leisure").map(i => i.uuid)

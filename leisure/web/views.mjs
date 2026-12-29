@@ -906,7 +906,7 @@ export function renderContextBar({
 
 export function renderManagePanel({
   tab, statuses = [], people = [], cycles = [], folders = [], tags = [],
-  clusters = [], clusterMeta = null, filter = "", confirmKey = "",
+  clusters = [], clusterMeta = null, filter = "", confirmKey = "", movedStatusId = "",
 }) {
   const tabLabels = [
     ["tab-statuses", "statuses", `Statuses (${statuses.length})`],
@@ -950,7 +950,8 @@ export function renderManagePanel({
       return
     }
     const items = statuses.map((status, idx) => {
-      const row = el("div", "manage-item")
+      const row = el("div", "manage-item" + (status.id === movedStatusId ? " is-moved" : ""))
+      row.dataset.statusId = status.id
       const main = el("div", "manage-item-main")
       const titleRow = el("div", "manage-item-title")
       titleRow.append(
@@ -1282,16 +1283,22 @@ export function renderManagePanel({
 
 export function renderFilterBar({
   cycle, folder, cluster = null, cycleId, folderId, clusterId = "",
-  assignee = "", person = null, selectedTags, tagMode,
+  assignee = "", person = null, priority = "", selectedTags, tagMode,
 }) {
   const bar = document.getElementById("filter-bar")
-  const hasFilters = !!(cycleId || folderId || clusterId || assignee || selectedTags.length)
+  const hasFilters = !!(cycleId || folderId || clusterId || assignee || priority !== "" || selectedTags.length)
   bar.hidden = !hasFilters
   if (!hasFilters) {
     bar.replaceChildren()
     return
   }
   const nodes = []
+  if (priority !== "") {
+    const label = PRIORITIES[Number(priority)] ?? priority
+    const chip = el("button", "filter-chip", `Priority: ${label} ×`)
+    chip.dataset.clearPriority = "true"
+    nodes.push(chip)
+  }
   if (assignee) {
     const label = assignee === "none" ? "Unassigned" : (person?.username || assignee)
     const chip = el("button", "filter-chip", `Assignee: ${label} ×`)
@@ -1328,6 +1335,103 @@ export function renderFilterBar({
   clear.dataset.clearFilters = "true"
   nodes.push(clear)
   bar.replaceChildren(...nodes)
+}
+
+export function renderInboxFilterMenu({
+  heading = "Tickets",
+  people = [], cycles = [], folders = [], clusters = [], tags = [], unclusteredCount = 0,
+  assignee = "", priority = "", folderId = "", cycleId = "", clusterId = "",
+  selectedTags = [], tagMode = "all", tagQuery = "",
+}) {
+  const activeCount =
+    (priority !== "" ? 1 : 0) +
+    (assignee ? 1 : 0) +
+    (folderId ? 1 : 0) +
+    (cycleId ? 1 : 0) +
+    (clusterId ? 1 : 0) +
+    selectedTags.length
+
+  const trigger = document.getElementById("inbox-filter-btn")
+  const badge = document.getElementById("inbox-filter-count")
+  if (trigger) trigger.classList.toggle("has-filters", activeCount > 0)
+  if (badge) {
+    badge.hidden = activeCount === 0
+    badge.textContent = activeCount ? String(activeCount) : ""
+  }
+
+  const title = document.getElementById("inbox-filter-title")
+  if (title) title.textContent = `Filter in ${heading || "Tickets"}`
+  const reset = document.getElementById("inbox-filter-reset")
+  if (reset) reset.hidden = activeCount === 0
+
+  const prioSel = document.getElementById("filter-priority")
+  if (prioSel) prioSel.value = priority
+
+  const fillSelect = (id, defaultLabel, emptyValue, emptyLabel, options, current) => {
+    const sel = document.getElementById(id)
+    if (!sel) return
+    const items = [
+      { value: "", label: defaultLabel },
+      { value: emptyValue, label: emptyLabel },
+      ...options,
+    ]
+    sel.replaceChildren(...items.map(opt => {
+      const node = document.createElement("option")
+      node.value = opt.value
+      node.textContent = opt.label
+      return node
+    }))
+    sel.value = current
+  }
+
+  fillSelect(
+    "filter-assignee", "Any assignee", "none", "Unassigned",
+    people.map(p => ({ value: p.username, label: `${p.username} (${p.count ?? 0})` })),
+    assignee,
+  )
+  fillSelect(
+    "filter-folder", "Any folder", "none", "No folder",
+    folders.map(f => ({ value: f.id, label: `${f.name} (${f.count ?? 0})` })),
+    folderId,
+  )
+  fillSelect(
+    "filter-cycle", "Any cycle", "none", "No cycle",
+    cycles.map(c => ({ value: c.id, label: `#${c.number} ${c.name} (${c.status})` })),
+    cycleId,
+  )
+  fillSelect(
+    "filter-cluster", "Any cluster", "none",
+    unclusteredCount > 0 ? `Unclustered (${unclusteredCount})` : "Unclustered",
+    clusters.map(c => ({ value: c.id, label: `${c.name} (${c.count ?? c.size ?? 0})` })),
+    clusterId,
+  )
+
+  const modeBtn = document.getElementById("inbox-filter-tag-mode")
+  if (modeBtn) {
+    modeBtn.hidden = selectedTags.length < 2
+    modeBtn.textContent = tagMode === "any" ? "Match: Any tag" : "Match: All tags"
+  }
+
+  const tagsBox = document.getElementById("inbox-filter-tags-list")
+  if (tagsBox) {
+    const needle = tagQuery.trim().toLowerCase()
+    const visible = needle
+      ? tags.filter(t => t.name.toLowerCase().includes(needle))
+      : tags
+    if (!visible.length) {
+      tagsBox.replaceChildren(el("p", "org-empty", tags.length ? "No matching tags" : "No tags yet"))
+    } else {
+      const activeSet = new Set(selectedTags.map(t => t.toLowerCase()))
+      tagsBox.replaceChildren(...visible.map(tag => {
+        const button = el("button", "tag-pill " + colorClass(tag.color))
+        button.type = "button"
+        button.dataset.filterTag = tag.name
+        button.setAttribute("aria-pressed", String(activeSet.has(tag.name.toLowerCase())))
+        button.append(el("span", "tag-dot"), el("span", "tag-label", tag.name), el("span", "total", tag.count))
+        return button
+      }))
+    }
+  }
 }
 
 export function renderSwatches(containerId, selected) {

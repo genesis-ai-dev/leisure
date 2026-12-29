@@ -741,7 +741,9 @@ export async function localIndexRows(db) {
   const rows = await safeAll(io,
     `SELECT number, uuid, status, archived,
        json_extract(payload,'$.assignee') AS assignee,
-       COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+       COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
+       COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+       json_extract(payload,'$.updatedAt') AS updatedAt
      FROM local_tickets ORDER BY number DESC`)
   return rows.map(r => ({
     number: r.number,
@@ -750,6 +752,8 @@ export async function localIndexRows(db) {
     archived: r.archived,
     assignee: r.assignee ?? null,
     labels: r.labels ?? "[]",
+    priority: r.priority ?? 0,
+    updatedAt: r.updatedAt ?? null,
     source: "leisure",
   }))
 }
@@ -764,7 +768,9 @@ export async function searchLocalIndexRows(db, query) {
     const rows = await safeAll(io,
       `SELECT number, uuid, status, archived,
          json_extract(payload,'$.assignee') AS assignee,
-         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
+         COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+         json_extract(payload,'$.updatedAt') AS updatedAt
        FROM local_tickets WHERE number=?`,
       Number(exactNum))
     return rows.map(r => ({
@@ -774,6 +780,8 @@ export async function searchLocalIndexRows(db, query) {
       archived: r.archived,
       assignee: r.assignee ?? null,
       labels: r.labels ?? "[]",
+      priority: r.priority ?? 0,
+      updatedAt: r.updatedAt ?? null,
       source: "leisure",
     }))
   }
@@ -818,6 +826,8 @@ export async function searchLocalIndexRows(db, query) {
         archived: row.archived,
         assignee: p.assignee ?? null,
         labels: JSON.stringify(p.labels ?? []),
+        priority: p.priority?.value ?? p.priority ?? 0,
+        updatedAt: p.updatedAt ?? null,
         source: "leisure",
       })
     }
@@ -877,7 +887,9 @@ export async function listUnifiedIndex(db, query = "") {
     linearRows = await safeAll(io,
       `SELECT number, uuid, status, archived,
          json_extract(payload,'$.assignee') AS assignee,
-         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
+         COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+         json_extract(payload,'$.updatedAt') AS updatedAt
        FROM tickets WHERE ${published} AND number=?`,
       Number(exactNum),
     )
@@ -889,7 +901,9 @@ export async function listUnifiedIndex(db, query = "") {
       linearRows = await safeAll(io,
         `SELECT number, uuid, status, archived,
            json_extract(payload,'$.assignee') AS assignee,
-           COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+           COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
+           COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+           json_extract(payload,'$.updatedAt') AS updatedAt
          FROM tickets WHERE ${published}
            AND NOT EXISTS (
              SELECT 1 FROM json_each(?) AS term
@@ -903,7 +917,9 @@ export async function listUnifiedIndex(db, query = "") {
     linearRows = await safeAll(io,
       `SELECT number, uuid, status, archived,
          json_extract(payload,'$.assignee') AS assignee,
-         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels
+         COALESCE(json_extract(payload,'$.labels'), '[]') AS labels,
+         COALESCE(json_extract(payload,'$.priority.value'), json_extract(payload,'$.priority'), 0) AS priority,
+         json_extract(payload,'$.updatedAt') AS updatedAt
        FROM tickets WHERE ${published} ORDER BY number DESC`,
     )
   }

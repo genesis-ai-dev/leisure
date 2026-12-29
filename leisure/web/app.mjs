@@ -3,7 +3,7 @@ import { renderMarkdown } from "./markdown.mjs"
 import {
   DEFAULT_STATUSES, findPerson, formatFileSize, inlineLoading, priorityValue, renderAvatarPreview,
   renderClusters, renderContextBar, renderCycles, renderDetail, renderDetailLoading, renderFilterBar,
-  renderFolders, renderLanes, renderList, renderListLoading, renderManagePanel,
+  renderFolders, renderInboxFilterMenu, renderLanes, renderList, renderListLoading, renderManagePanel,
   renderPendingAttachments, renderPeople, renderSwatches, renderTags,
 } from "./views.mjs"
 
@@ -47,10 +47,11 @@ if (!hosted) {
 }
 if (key) sessionStorage.setItem("launch", key)
 
-let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", selectedTags = [], tagMode = "all"
+let lane = "All tickets", cycleId = "", folderId = "", clusterId = "", assigneeFilter = "", priorityFilter = "", sortOrder = "newest", selectedTags = [], tagMode = "all"
 let statuses = DEFAULT_STATUSES, people = [], cycles = [], folders = [], tags = [], clusters = [], clusterMeta = null, unclusteredCount = 0, editable = false
-let rows = [], selected, currentTicket = null, digest
-let listing = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
+let rows = [], totalCount = 0, selected, currentTicket = null, digest
+let listing = 0, viewVersion = 0, reading = 0, ticketMutation = 0, account = hosted, signedIn = false, keepSignedIn = false, timer
+let loadingList = false, loadingMore = false, jumpingBottom = false, inboxTagQuery = ""
 let loadedQuery, idle
 const listCache = new Map()
 const briefCache = new Map()
@@ -59,7 +60,7 @@ const MAX_BRIEF_CACHE = 80
 
 function listCacheKey(query = search.value) {
   return JSON.stringify([
-    query, lane, cycleId, folderId, clusterId, assigneeFilter, selectedTags, tagMode,
+    query, lane, cycleId, folderId, clusterId, assigneeFilter, priorityFilter, sortOrder, selectedTags, tagMode,
   ])
 }
 
@@ -115,6 +116,9 @@ let folderColor = "pine", tagColor = "slate", statusColor = "slate", personColor
 let personAvatarData = "", rolloverFromId = ""
 let manageTab = "cycles", manageFilter = "", confirmDeleteKey = "", confirmDeleteTicketId = ""
 let confirmDeleteAttachmentId = "", pendingTicketFiles = [], lightboxAttachment = null
+let hideRail = false, hideInbox = false, prevPaneState = { rail: false, inbox: false }
+let lastLanes = [], statusReorderPromise = null, statusReorderDirty = false
+let statusReorderRollback = null, statusReorderGen = 0, movedStatusId = "", movedStatusTimer
 const attachmentBlobUrls = new Map()
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
@@ -123,6 +127,181 @@ const ORG_BUTTON_IDS = [
   "new-cycle", "new-folder", "new-tag",
   "manage-cycles", "manage-folders", "manage-tags", "manage-clusters",
 ]
+
+function syncPaneLayout() {
+  document.body.dataset.hideRail = String(hideRail)
+  document.body.dataset.hideInbox = String(hideInbox)
+  const railBtn = el("toggle-rail")
+  if (railBtn) {
+    railBtn.setAttribute("aria-expanded", String(!hideRail))
+    const label = hideRail ? "Show sidebar" : "Hide sidebar"
+    railBtn.setAttribute("aria-label", label)
+    railBtn.title = `${label} ([)`
+  }
+  const inboxBtn = el("toggle-inbox")
+  if (inboxBtn) {
+    inboxBtn.setAttribute("aria-expanded", String(!hideInbox))
+    const label = hideInbox ? "Show ticket list" : "Hide ticket list"
+    inboxBtn.setAttribute("aria-label", label)
+    inboxBtn.title = `${label} (])`
+  }
+  const focusBtn = el("toggle-fullscreen")
+  if (focusBtn) {
+    const maximized = hideRail && hideInbox
+    focusBtn.setAttribute("aria-pressed", String(maximized))
+    const label = maximized ? "Restore panels" : "Maximize ticket"
+    focusBtn.setAttribute("aria-label", label)
+    focusBtn.title = `${label} (F)`
+  }
+}
+
+function toggleRailPane() {
+  hideRail = !hideRail
+  syncPaneLayout()
+}
+
+function toggleInboxPane() {
+  hideInbox = !hideInbox
+  syncPaneLayout()
+}
+
+function toggleFullscreenTicket() {
+  if (hideRail && hideInbox) {
+    hideRail = prevPaneState.rail && prevPaneState.inbox ? false : prevPaneState.rail
+    hideInbox = prevPaneState.rail && prevPaneState.inbox ? false : prevPaneState.inbox
+  } else {
+    prevPaneState = { rail: hideRail, inbox: hideInbox }
+    hideRail = true
+    hideInbox = true
+  }
+  syncPaneLayout()
+}
+
+function setManageBusy(label = "") {
+  const box = el("manage-busy")
+  if (!box) return
+  if (!label) {
+    box.hidden = true
+    box.replaceChildren()
+  } else {
+    box.replaceChildren(inlineLoading(label))
+    box.hidden = false
+  }
+}
+
+function syncSidebarLanesOrder() {
+  if (!lastLanes.length) return
+  const countByName = new Map(lastLanes.map(item => [item.name, item.count]))
+  const statusNamesSet = new Set(statuses.map(s => s.name))
+  const extra = lastLanes.filter(
+    item => item.name !== "All tickets" && item.name !== "Archived" && !statusNamesSet.has(item.name),
+  )
+  lastLanes = [
+    { name: "All tickets", count: countByName.get("All tickets") ?? 0 },
+    ...statuses.map(s => ({ name: s.name, count: countByName.get(s.name) ?? s.count ?? 0 })),
+    ...extra,
+    { name: "Archived", count: countByName.get("Archived") ?? 0 },
+  ]
+  renderLanes(lastLanes, lane, statuses)
+}
+
+async function flushStatusReorder(gen) {
+  try {
+    let saved = null
+    while (statusReorderDirty) {
+      if (gen !== statusReorderGen) return
+      statusReorderDirty = false
+      const ids = statuses.map(s => s.id)
+      saved = await api("statuses", { action: "reorder", ids })
+      if (gen !== statusReorderGen) return
+      if (Array.isArray(saved) && saved.length) {
+        const countById = new Map(statuses.map(s => [s.id, s.count ?? 0]))
+        statusReorderRollback = saved.map(s => ({ ...s, count: countById.get(s.id) ?? 0 }))
+      }
+    }
+    if (gen !== statusReorderGen) return
+    if (Array.isArray(saved) && saved.length) {
+      const countById = new Map(statuses.map(s => [s.id, s.count ?? 0]))
+      const nextStatuses = saved.map(s => ({ ...s, count: countById.get(s.id) ?? 0 }))
+      const orderDiffers = nextStatuses.map(s => s.id).join(",") !== statuses.map(s => s.id).join(",")
+      statuses = nextStatuses
+      if (orderDiffers) {
+        syncSidebarLanesOrder()
+        if (manageDialog.open && manageTab === "statuses") {
+          const listEl = el("manage-list")
+          const prevScroll = listEl.scrollTop
+          refreshManageDialog()
+          listEl.scrollTop = prevScroll
+        }
+      }
+      if (currentTicket) {
+        renderDetail(currentTicket, detailContext({ preserveState: true }))
+        hydrateAttachmentImages()
+      }
+    }
+    statusReorderRollback = null
+  } catch (error) {
+    if (gen !== statusReorderGen) return
+    if (statusReorderRollback) {
+      statuses = statusReorderRollback
+      statusReorderRollback = null
+      syncSidebarLanesOrder()
+      if (manageDialog.open) refreshManageDialog()
+    }
+    el("manage-error").textContent = error.detail || "Could not reorder status."
+  } finally {
+    if (gen === statusReorderGen) {
+      statusReorderPromise = null
+      setManageBusy("")
+    }
+  }
+}
+
+function reorderStatusOptimistic(id, direction) {
+  const idx = statuses.findIndex(s => s.id === id)
+  if (idx < 0) return
+  const target = direction === "up" ? idx - 1 : idx + 1
+  if (target < 0 || target >= statuses.length) return
+  el("manage-error").textContent = ""
+  if (!statusReorderPromise) {
+    statusReorderRollback = statuses.map(s => ({ ...s }))
+  }
+  const next = statuses.map(s => ({ ...s }))
+  ;[next[idx], next[target]] = [next[target], next[idx]]
+  statuses = next.map((s, position) => ({ ...s, position }))
+
+  clearTimeout(movedStatusTimer)
+  movedStatusId = id
+  movedStatusTimer = setTimeout(() => {
+    movedStatusId = ""
+    const movedRow = el("manage-list")?.querySelector(`.manage-item.is-moved`)
+    if (movedRow) movedRow.classList.remove("is-moved")
+  }, 360)
+
+  const listEl = el("manage-list")
+  const prevScroll = listEl ? listEl.scrollTop : 0
+  refreshManageDialog()
+  if (listEl) {
+    listEl.scrollTop = prevScroll
+    const sameBtnSel = direction === "up"
+      ? `[data-move-status-up="${CSS.escape(id)}"]`
+      : `[data-move-status-down="${CSS.escape(id)}"]`
+    const altBtnSel = direction === "up"
+      ? `[data-move-status-down="${CSS.escape(id)}"]`
+      : `[data-move-status-up="${CSS.escape(id)}"]`
+    const sameBtn = listEl.querySelector(sameBtnSel)
+    const focusTarget = sameBtn && !sameBtn.disabled ? sameBtn : listEl.querySelector(altBtnSel)
+    focusTarget?.focus({ preventScroll: true })
+  }
+  syncSidebarLanesOrder()
+
+  statusReorderDirty = true
+  setManageBusy("Saving order…")
+  if (!statusReorderPromise) {
+    const gen = statusReorderGen
+    statusReorderPromise = flushStatusReorder(gen)
+  }
+}
 
 const RAIL_SECTIONS = {
   tickets: "sidebar",
@@ -148,11 +327,105 @@ function resetRailSections() {
   }
 }
 
+function hasMore() {
+  return rows.length < totalCount
+}
+
+function syncListFooter() {
+  const listWrap = el("list")?.parentElement
+  const sentinel = el("list-sentinel")
+  if (sentinel) sentinel.hidden = !hasMore()
+  const jumpBottomBtn = el("jump-bottom")
+  if (jumpBottomBtn) jumpBottomBtn.disabled = rows.length === 0 || jumpingBottom
+  const jumpTopBtn = el("jump-top")
+  if (jumpTopBtn && listWrap) jumpTopBtn.hidden = !rows.length || listWrap.scrollTop < 240
+  const footer = el("list-footer")
+  if (!footer) return
+  if (jumpingBottom) {
+    footer.replaceChildren(inlineLoading("Jumping to bottom…"))
+    footer.hidden = false
+  } else if (loadingMore) {
+    footer.replaceChildren(inlineLoading("Loading more tickets…"))
+    footer.hidden = false
+  } else {
+    footer.hidden = true
+    footer.replaceChildren()
+  }
+}
+
+function refreshInboxFilterMenu() {
+  renderInboxFilterMenu({
+    heading: el("heading")?.textContent || lane,
+    people, cycles, folders, clusters, tags, unclusteredCount,
+    assignee: assigneeFilter, priority: priorityFilter,
+    folderId, cycleId, clusterId, selectedTags, tagMode,
+    tagQuery: inboxTagQuery,
+  })
+}
+
+function closeInboxFilterMenu() {
+  const menu = el("inbox-filter-menu")
+  const trigger = el("inbox-filter-btn")
+  if (menu) menu.hidden = true
+  if (trigger) trigger.setAttribute("aria-expanded", "false")
+}
+
+function clearAllFilters() {
+  cycleId = ""
+  folderId = ""
+  clusterId = ""
+  assigneeFilter = ""
+  priorityFilter = ""
+  selectedTags = []
+  tagMode = "all"
+  inboxTagQuery = ""
+  if (el("filter-tag-search")) el("filter-tag-search").value = ""
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+
+async function jumpToBottom() {
+  const listWrap = el("list")?.parentElement
+  if (!listWrap || !rows.length || jumpingBottom) return
+  if (!hasMore()) {
+    listWrap.scrollTo({ top: listWrap.scrollHeight, behavior: "smooth" })
+    syncListFooter()
+    return
+  }
+  const startView = viewVersion
+  jumpingBottom = true
+  syncListFooter()
+  try {
+    while (hasMore() && viewVersion === startView) {
+      if (loadingMore) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+        continue
+      }
+      const prevLen = rows.length
+      await load({ more: true, limit: 500 })
+      if (viewVersion !== startView || rows.length <= prevLen) break
+    }
+    if (viewVersion === startView) {
+      listWrap.scrollTop = listWrap.scrollHeight
+    }
+  } finally {
+    if (viewVersion === startView) jumpingBottom = false
+    syncListFooter()
+  }
+}
+
+function jumpToTop() {
+  const listWrap = el("list")?.parentElement
+  if (!listWrap) return
+  listWrap.scrollTo({ top: 0, behavior: "smooth" })
+}
+
 function browseState() {
   const idx = rows.findIndex(row => row.id === selected)
   const canPrev = rows.length > 0 && idx > 0
   const canNext = rows.length > 0 && (
-    idx < 0 || idx < rows.length - 1 || !el("more").hidden
+    idx < 0 || idx < rows.length - 1 || hasMore()
   )
   return { idx, canPrev, canNext }
 }
@@ -173,7 +446,7 @@ async function stepTicket(delta, { focusList = false } = {}) {
   const currentIdx = rows.findIndex(row => row.id === selected)
   const next = currentIdx < 0 ? 0 : currentIdx + delta
   if (next < 0) return
-  if (next === rows.length && !el("more").hidden) await load({ more: true })
+  if (next === rows.length && hasMore()) await load({ more: true })
   if (rows[next]) {
     if (focusList) el("list").children[next]?.focus()
     void select(rows[next].id, document.body.dataset.detail === "true")
@@ -529,12 +802,30 @@ function signIn(message = "", { loading = false } = {}) {
 function clear() {
   clearTimeout(idle)
   closeOrgDialogs()
+  closeInboxFilterMenu()
   clearCaches()
   listing++
+  viewVersion++
   reading++
+  loadingList = false
+  loadingMore = false
+  jumpingBottom = false
+  statusReorderGen++
+  statusReorderDirty = false
+  statusReorderRollback = null
+  statusReorderPromise = null
+  movedStatusId = ""
+  clearTimeout(movedStatusTimer)
+  setManageBusy("")
+  lastLanes = []
+  hideRail = false
+  hideInbox = false
+  prevPaneState = { rail: false, inbox: false }
+  syncPaneLayout()
   clearTimeout(timer)
   loadedQuery = undefined
   rows = []
+  totalCount = 0
   statuses = DEFAULT_STATUSES
   people = []
   cycles = []
@@ -556,17 +847,19 @@ function clear() {
   folderId = ""
   clusterId = ""
   assigneeFilter = ""
+  priorityFilter = ""
+  sortOrder = "newest"
   selectedTags = []
   tagMode = "all"
+  inboxTagQuery = ""
   search.value = ""
+  if (el("list-sort")) el("list-sort").value = "newest"
+  if (el("filter-tag-search")) el("filter-tag-search").value = ""
   setStatus("")
   el("refresh").classList.remove("is-loading")
   el("refresh").disabled = false
   el("heading").textContent = lane
   el("count").textContent = ""
-  el("more").hidden = true
-  el("more").disabled = false
-  el("more").textContent = "Show more tickets"
   el("account").textContent = "Sign in"
   for (const id of ORG_BUTTON_IDS) el(id).hidden = true
   resetRailSections()
@@ -578,9 +871,11 @@ function clear() {
   renderTags([], [])
   renderClusters([], "", 0)
   renderContextBar({ cycle: null, folder: null, cluster: null, clusterId: "", tag: null, person: null, editable: false, cycleCount: 0 })
-  renderFilterBar({ cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, selectedTags: [], tagMode })
+  renderFilterBar({ cycle: null, folder: null, cluster: null, cycleId: "", folderId: "", clusterId: "", assignee: "", person: null, priority: "", selectedTags: [], tagMode })
+  refreshInboxFilterMenu()
   renderList([], null, { statuses, people })
   renderDetail(null)
+  syncListFooter()
   updateBrowseButtons()
 }
 
@@ -706,14 +1001,23 @@ async function select(id, open = true, {
 async function load({
   more = false, refresh = false, preserve = false, silent = false, navigate = false,
   refreshDetail = true, clearCommentDraft = false, clearTagDraft = false, statusMessage = "",
+  limit,
 } = {}) {
+  if (more && (loadingMore || loadingList)) return
   clearTimeout(timer)
   const version = ++listing
+  if (!more) {
+    viewVersion++
+    loadingList = !silent
+    loadingMore = false
+    jumpingBottom = false
+    if (!silent && el("list-sentinel")) el("list-sentinel").hidden = true
+  }
   const query = search.value
   const cacheKey = listCacheKey(query)
   const show = document.body.dataset.detail === "true" && (refresh || preserve || silent)
   const listWrap = el("list").parentElement
-  const prevListScroll = silent ? listWrap.scrollTop : 0
+  const prevListScroll = (silent || more) ? listWrap.scrollTop : 0
   const myTicketId = selected
   const myMutation = ticketMutation
   if (refresh) clearCaches()
@@ -774,14 +1078,16 @@ async function load({
     el("heading").textContent = activeCycle?.name || activeFolder?.name ||
       activeCluster?.name || (clusterId === "none" ? "Unclustered tickets" : "") ||
       activePerson?.username || lane
-    el("count").textContent = data.total.toLocaleString()
+    totalCount = Number(data.total ?? 0)
+    el("count").textContent = totalCount.toLocaleString()
     const nextRows = more ? [...rows, ...data.rows] : data.rows
     const nextRowSig = revalidating
       ? JSON.stringify(nextRows.map(r => [r.id, r.status, r.updatedAt, r.assignee, r.title, r.archivedAt])) : ""
     const rowsChanged = !revalidating || nextRowSig !== prevRowSig || orgChanged
     rows = nextRows
     if (rowsChanged) {
-      renderLanes(data.lanes, lane, statuses)
+      lastLanes = data.lanes ?? []
+      renderLanes(lastLanes, lane, statuses)
       renderPeople(people, assigneeFilter)
       renderCycles(cycles, cycleId)
       renderFolders(folders, folderId)
@@ -794,10 +1100,11 @@ async function load({
       renderFilterBar({
         cycle: activeCycle, folder: activeFolder, cluster: activeCluster,
         cycleId, folderId, clusterId,
-        assignee: assigneeFilter, person: activePerson, selectedTags, tagMode,
+        assignee: assigneeFilter, person: activePerson, priority: priorityFilter,
+        selectedTags, tagMode,
       })
+      refreshInboxFilterMenu()
       if (manageDialog.open) refreshManageDialog()
-      el("more").hidden = rows.length >= data.total
     }
     const inRows = rows.some(row => row.id === selected)
     const keepCurrent = isSilentPass && Boolean(selected && currentTicket?.id === selected)
@@ -805,9 +1112,10 @@ async function load({
     const id = (!more && pendingTicketId) ? pendingTicketId : (keep ? selected : rows[0]?.id)
     if (rowsChanged) {
       renderList(rows, id, { statuses, people })
-      if (isSilentPass) listWrap.scrollTop = prevListScroll
-      else if (!more) listWrap.scrollTop = 0
+      if (isSilentPass || more) listWrap.scrollTop = prevListScroll
+      else listWrap.scrollTop = 0
     }
+    syncListFooter()
     updateBrowseButtons()
     const rolloverNotice = formatRollovers(data.rollovers)
     const notice = [statusMessage, rolloverNotice].filter(Boolean).join(" ")
@@ -855,8 +1163,8 @@ async function load({
       el("refresh").disabled = true
     }
     if (more) {
-      el("more").disabled = true
-      el("more").replaceChildren(inlineLoading("Loading more tickets…"))
+      loadingMore = true
+      syncListFooter()
     }
     if (!more && !silent && (navigate || !digest)) {
       const initialBoot = !digest
@@ -867,10 +1175,16 @@ async function load({
     }
   }
 
+  const pageLimit = Number.isSafeInteger(limit) && limit >= 1
+    ? Math.min(limit, 500)
+    : (!more && silent && preserve && rows.length > 50 ? Math.min(rows.length, 500) : 50)
+
   try {
     const data = await api("list", {
-      query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter, tags: selectedTags, tagMode,
+      query, lane, cycleId, folderId, clusterId, assignee: assigneeFilter,
+      priority: priorityFilter, sort: sortOrder, tags: selectedTags, tagMode,
       offset: more ? rows.length : 0,
+      limit: pageLimit,
       digest: more ? digest : undefined, refresh,
     })
     if (version !== listing) return
@@ -879,11 +1193,12 @@ async function load({
     if (version !== listing) return
     if (!more && !silent && error.message === "400") {
       rows = []
+      totalCount = 0
       selected = null
       renderList([], null, { statuses, people })
       renderDetail(null)
-      el("more").hidden = true
       el("count").textContent = "0"
+      syncListFooter()
     }
     problem(error)
   } finally {
@@ -891,9 +1206,10 @@ async function load({
       el("refresh").classList.remove("is-loading")
       el("refresh").disabled = false
     }
-    if (more && version === listing) {
-      el("more").disabled = false
-      el("more").textContent = "Show more tickets"
+    if (version === listing) {
+      if (!more) loadingList = false
+      if (more) loadingMore = false
+      syncListFooter()
     }
   }
 }
@@ -1045,7 +1361,7 @@ function formatRollovers(rollovers) {
 function refreshManageDialog() {
   renderManagePanel({
     tab: manageTab, statuses, people, cycles, folders, tags,
-    clusters, clusterMeta, filter: manageFilter, confirmKey: confirmDeleteKey,
+    clusters, clusterMeta, filter: manageFilter, confirmKey: confirmDeleteKey, movedStatusId,
   })
 }
 
@@ -1146,6 +1462,7 @@ async function deleteTagByName(name) {
 }
 
 async function deleteStatusById(id) {
+  if (statusReorderPromise) await statusReorderPromise
   const target = statuses.find(s => s.id === id)
   await api("statuses", { action: "delete", id })
   if (target && lane === target.name) lane = "All tickets"
@@ -1181,7 +1498,99 @@ async function recomputeClustersNow(includeArchived) {
 }
 
 el("refresh").onclick = () => load({ refresh: true })
-el("more").onclick = () => load({ more: true })
+el("toggle-rail").onclick = toggleRailPane
+el("toggle-inbox").onclick = toggleInboxPane
+el("toggle-fullscreen").onclick = toggleFullscreenTicket
+el("jump-bottom").onclick = () => void jumpToBottom()
+el("jump-top").onclick = jumpToTop
+el("list-sort").onchange = event => {
+  sortOrder = event.target.value || "newest"
+  loadedQuery = undefined
+  void load({ navigate: true })
+}
+el("inbox-filter-btn").onclick = () => {
+  const menu = el("inbox-filter-menu")
+  const opening = menu.hidden
+  if (opening) {
+    closePropMenus()
+    refreshInboxFilterMenu()
+    menu.hidden = false
+    el("inbox-filter-btn").setAttribute("aria-expanded", "true")
+  } else {
+    closeInboxFilterMenu()
+  }
+}
+el("inbox-filter-reset").onclick = () => clearAllFilters()
+el("filter-priority").onchange = event => {
+  priorityFilter = event.target.value
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("filter-assignee").onchange = event => {
+  assigneeFilter = event.target.value
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("filter-folder").onchange = event => {
+  folderId = event.target.value
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("filter-cycle").onchange = event => {
+  cycleId = event.target.value
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("filter-cluster").onchange = event => {
+  clusterId = event.target.value
+  loadedQuery = undefined
+  document.body.dataset.detail = "false"
+  void load({ navigate: true })
+}
+el("filter-tag-search").oninput = event => {
+  inboxTagQuery = event.target.value
+  refreshInboxFilterMenu()
+}
+el("inbox-filter-tag-mode").onclick = () => {
+  tagMode = tagMode === "all" ? "any" : "all"
+  loadedQuery = undefined
+  void load({ navigate: true })
+}
+el("inbox-filter-tags-list").onclick = event => {
+  const btn = event.target.closest("[data-filter-tag]")
+  if (btn) toggleTagFilter(btn.dataset.filterTag)
+}
+el("inbox-filter-menu").addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    event.preventDefault()
+    event.stopPropagation()
+    closeInboxFilterMenu()
+    el("inbox-filter-btn")?.focus()
+  }
+})
+{
+  const listWrap = el("list").parentElement
+  listWrap.addEventListener("scroll", () => {
+    const jumpTopBtn = el("jump-top")
+    if (jumpTopBtn) jumpTopBtn.hidden = !rows.length || listWrap.scrollTop < 240
+    if (hasMore() && !loadingList && !loadingMore && !jumpingBottom &&
+        listWrap.scrollTop + listWrap.clientHeight >= listWrap.scrollHeight - 240) {
+      void load({ more: true })
+    }
+  }, { passive: true })
+  if (typeof IntersectionObserver !== "undefined") {
+    const sentinelObserver = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting) && hasMore() && !loadingList && !loadingMore && !jumpingBottom) {
+        void load({ more: true })
+      }
+    }, { root: listWrap, rootMargin: "220px 0px" })
+    sentinelObserver.observe(el("list-sentinel"))
+  }
+}
 el("prev-ticket").onclick = () => stepTicket(-1)
 el("next-ticket").onclick = () => stepTicket(1)
 el("new-ticket").onclick = () => openTicketModal()
@@ -1312,6 +1721,10 @@ el("context-bar").onclick = async event => {
 }
 
 el("filter-bar").onclick = event => {
+  if (event.target.closest("[data-clear-priority]")) {
+    priorityFilter = ""
+    return void load({ navigate: true })
+  }
   if (event.target.closest("[data-clear-assignee]")) {
     assigneeFilter = ""
     return void load({ navigate: true })
@@ -1335,13 +1748,7 @@ el("filter-bar").onclick = event => {
     return void load({ navigate: true })
   }
   if (event.target.closest("[data-clear-filters]")) {
-    cycleId = ""
-    folderId = ""
-    clusterId = ""
-    assigneeFilter = ""
-    selectedTags = []
-    tagMode = "all"
-    void load({ navigate: true })
+    clearAllFilters()
   }
 }
 
@@ -1520,6 +1927,7 @@ async function applyPropSelection(field, id, value) {
 
 document.addEventListener("click", event => {
   if (!event.target.closest(".prop-dropdown")) closePropMenus()
+  if (!event.target.closest(".inbox-filter-wrap")) closeInboxFilterMenu()
 })
 
 el("detail").addEventListener("click", async event => {
@@ -1961,6 +2369,7 @@ el("status-form").onsubmit = async event => {
   const id = el("status-id").value
   const prev = id ? statuses.find(s => s.id === id) : null
   try {
+    if (statusReorderPromise) await statusReorderPromise
     const saved = await api("statuses", {
       action: id ? "update" : "create",
       ...(id ? { id } : {}),
@@ -2060,10 +2469,13 @@ el("manage-new").onclick = async event => {
   else if (kind === "tag") openTagModal()
   else if (kind === "recompute-clusters") {
     el("manage-error").textContent = ""
+    setManageBusy("Recomputing clusters…")
     try {
       await recomputeClustersNow()
     } catch (error) {
       el("manage-error").textContent = error.detail || "Could not recompute clusters."
+    } finally {
+      if (!statusReorderPromise) setManageBusy("")
     }
   }
 }
@@ -2072,30 +2484,19 @@ manageDialog.addEventListener("click", async event => {
   if (tabBtn) {
     manageTab = tabBtn.dataset.manageTab
     confirmDeleteKey = ""
+    movedStatusId = ""
     el("manage-error").textContent = ""
     refreshManageDialog()
     return
   }
   const moveUp = event.target.closest("[data-move-status-up]")
   if (moveUp) {
-    el("manage-error").textContent = ""
-    try {
-      await api("statuses", { action: "reorder", id: moveUp.dataset.moveStatusUp, direction: "up" })
-      await load({ silent: true, preserve: true, refreshDetail: false })
-    } catch (error) {
-      el("manage-error").textContent = error.detail || "Could not reorder status."
-    }
+    reorderStatusOptimistic(moveUp.dataset.moveStatusUp, "up")
     return
   }
   const moveDown = event.target.closest("[data-move-status-down]")
   if (moveDown) {
-    el("manage-error").textContent = ""
-    try {
-      await api("statuses", { action: "reorder", id: moveDown.dataset.moveStatusDown, direction: "down" })
-      await load({ silent: true, preserve: true, refreshDetail: false })
-    } catch (error) {
-      el("manage-error").textContent = error.detail || "Could not reorder status."
-    }
+    reorderStatusOptimistic(moveDown.dataset.moveStatusDown, "down")
     return
   }
   const viewStatus = event.target.closest("[data-manage-filter-status]")
@@ -2296,11 +2697,22 @@ document.addEventListener("keydown", async event => {
     event.preventDefault()
     search.focus()
     search.select()
+  } else if (event.key === "[" && event.target !== search) {
+    event.preventDefault()
+    toggleRailPane()
+  } else if (event.key === "]" && event.target !== search) {
+    event.preventDefault()
+    toggleInboxPane()
+  } else if ((event.key === "f" || event.key === "F") && event.target !== search) {
+    event.preventDefault()
+    toggleFullscreenTicket()
   } else if ((event.key === "c" || event.key === "C") && event.target !== search && editable) {
     event.preventDefault()
     openTicketModal()
   } else if (event.key === "Escape") {
-    if (document.querySelector(".prop-menu:not([hidden])")) {
+    if (!el("inbox-filter-menu").hidden) {
+      closeInboxFilterMenu()
+    } else if (document.querySelector(".prop-menu:not([hidden])")) {
       closePropMenus()
     } else if (document.body.dataset.detail === "true") el("back").click()
     else if (search.value) {
@@ -2415,4 +2827,5 @@ if (hosted) {
     if (event.persisted && !dialog.open) void load()
   })
 }
+syncPaneLayout()
 void load()

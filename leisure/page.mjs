@@ -14,7 +14,7 @@ export const DEFAULT_STATUSES = [
 
 export const lanes = DEFAULT_STATUSES.map(s => s.name)
 
-export function pageOf(found, lane, offset, statusNames = lanes) {
+export function pageOf(found, lane, offset, statusNames = lanes, limit = 50) {
   const counts = new Map(statusNames.map(name => [name, 0]))
   const extra = new Map()
   let archivedCount = 0
@@ -28,7 +28,8 @@ export function pageOf(found, lane, offset, statusNames = lanes) {
     else extra.set(name, (extra.get(name) ?? 0) + 1)
     return lane === "All tickets" || lane === name
   })
-  const slice = selected.slice(offset, offset + 50)
+  const pageLimit = Number.isSafeInteger(limit) && limit >= 1 ? Math.min(limit, 500) : 50
+  const slice = selected.slice(offset, offset + pageLimit)
   return {
     lanes: [
       { name: "All tickets", count: found.length },
