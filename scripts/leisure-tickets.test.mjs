@@ -53,7 +53,6 @@ describe("Native Leisure tickets (AQU-###)", () => {
         status: "Todo",
         priority: "High",
         assignee: "Ada",
-        project: "Leisure",
         cycleId: expired.id,
         folderId: folder.id,
         tags: ["feature", "ui"],

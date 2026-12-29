@@ -176,7 +176,7 @@ async function list(db, {
       AND NOT EXISTS (
         SELECT 1 FROM json_each(?) AS term
         WHERE instr(lower(json_extract(payload, '$.id', '$.title', '$.description',
-          '$.comments', '$.labels', '$.documents', '$.project', '$.assignee')),term.value)=0
+          '$.comments', '$.labels', '$.documents', '$.assignee')),term.value)=0
       ) ORDER BY number DESC`).bind(JSON.stringify(unique))
   } else {
     lookup = db.prepare(index + " ORDER BY number DESC")

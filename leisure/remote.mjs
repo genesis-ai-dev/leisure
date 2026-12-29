@@ -91,7 +91,6 @@ export function createRemoteClient({
     listIssues: (params = {}) => call("/v1/issues", { query: {
       query: params.query,
       status: params.status ?? params.state,
-      project: params.project,
       assignee: params.assignee,
       cycle: params.cycle,
       folder: params.folder,
@@ -177,7 +176,6 @@ export function createRemoteClient({
     statusAction: data => call("/v1/statuses", { method: "POST", body: data }),
     listPeople: () => call("/v1/people"),
     personAction: data => call("/v1/people", { method: "POST", body: data }),
-    listProjects: () => call("/v1/projects"),
     listTags: () => call("/v1/tags"),
     tagAction: data => call("/v1/tags", { method: "POST", body: data }),
     listCycles: () => call("/v1/cycles"),

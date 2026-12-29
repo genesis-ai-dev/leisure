@@ -56,9 +56,9 @@ function makeHarness(seedRows = [], { interleave = false } = {}) {
 describe("Leisure Worker remote CRUD API + MCP server", () => {
   it("supports full ticket CRUD, promotion of snapshot tickets, filtering, queue, and org endpoints", async () => {
     const seed = [
-      { ...sample(10), status: "Todo", labels: ["Bug", "Editor"], project: "Prototype Debugging", priority: { value: 2, name: "High" } },
+      { ...sample(10), status: "Todo", labels: ["Bug", "Editor"], priority: { value: 2, name: "High" } },
       {
-        ...sample(11), status: "Todo", labels: ["HITL", "Editor"], project: "Editor V1", priority: { value: 1, name: "Urgent" },
+        ...sample(11), status: "Todo", labels: ["HITL", "Editor"], priority: { value: 1, name: "Urgent" },
         stateHistory: [
           { state: "Todo", startedAt: "2026-12-14T09:00:00Z", endedAt: "2026-12-14T10:00:00Z" },
           { state: "Dispatched", startedAt: "2026-12-14T10:00:00Z", endedAt: "2026-12-14T11:00:00Z" },
@@ -80,7 +80,6 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
         description: "## Summary\n\nAll tickets live in Leisure.",
         status: "Triage",
         priority: "Urgent",
-        project: "Prototype Debugging",
         labels: ["Improvement", "Agent"],
       })
       expect(created.id).toBe("AQU-12")
@@ -121,7 +120,7 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       const comments = await client.listComments("AQU-10")
       expect(comments.comments.at(-1).body).toBe("Fixed on branch `aqu-10`.")
 
-      // Projects, tags, statuses, people, folders, cycles
+      // Tags, statuses, people, folders, cycles
       const { statuses } = await client.listStatuses()
       expect(statuses).toContain("Triage")
       expect(statuses).toContain("Dev Shaped Task")
@@ -141,14 +140,14 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       expect((await client.listPeople()).people.map(p => p.username)).toContain("ada")
       await client.personAction({ action: "delete", id: person.id })
 
-      const { projects } = await client.listProjects()
-      expect(projects.map(p => p.name)).toEqual(["Prototype Debugging", "Editor V1"])
-
       const folder = await client.folderAction({ action: "create", name: "Core", color: "teal" })
       const assignedFolder = await client.updateIssue("AQU-12", { folder: "Core" })
       expect(assignedFolder.folder?.id).toBe(folder.id)
 
-      const filtered = await client.listIssues({ project: "Prototype Debugging", status: "Todo", tags: ["Agent"] })
+      const { folders } = await client.listFolders()
+      expect(folders.map(f => f.name)).toEqual(["Core"])
+
+      const filtered = await client.listIssues({ folder: "Core", status: "Todo", tags: ["Agent"] })
       expect(filtered.issues.map(i => i.id)).toEqual(["AQU-12"])
 
       // Delete native ticket works; deleting historical snapshot ticket fails with 403
@@ -186,8 +185,9 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
       expect(toolNames).toEqual(expect.arrayContaining([
         "get_issue", "list_issues", "save_issue", "save_comment",
         "list_comments", "get_next_issue", "claim_issue", "list_issue_statuses",
-        "list_issue_labels", "list_projects", "list_cycles", "list_folders",
+        "list_issue_labels", "list_cycles", "list_folders",
       ]))
+      expect(toolNames).not.toContain("list_projects")
 
       // Create via save_issue
       const createRes = await handle({
@@ -199,7 +199,6 @@ describe("Leisure Worker remote CRUD API + MCP server", () => {
           arguments: {
             title: "MCP created issue",
             state: "Triage",
-            project: "Prototype Debugging",
             labels: ["Bug", "Editor"],
           },
         },

@@ -22,7 +22,7 @@ import {
 import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
 import {
   addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
-  fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
+  fetchTicketsByIndex, getAnyTicket, listUnifiedIndex, livePickup,
   updateLocalTicket,
 } from "./tickets.mjs"
 
@@ -102,17 +102,13 @@ export function createLocalBackend(dir = home) {
         const offset = Number.isInteger(params.offset) ? params.offset : 0
         let records
         let total
-        if (params.project || params.assignee) {
+        if (params.assignee) {
           const loaded = await fetchTicketsByIndex(db, allMatched)
           const filtered = loaded.filter(t => {
-            if (params.project && String(t.project ?? "").trim().toLowerCase() !== params.project.trim().toLowerCase()) return false
-            if (params.assignee) {
-              if (params.assignee.trim().toLowerCase() === "none") return !t.assignee
-              const wanted = resolvePerson(org, params.assignee)?.username ?? params.assignee.replace(/^@+/u, "").trim()
-              const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
-              if (actual.toLowerCase() !== wanted.toLowerCase()) return false
-            }
-            return true
+            if (params.assignee.trim().toLowerCase() === "none") return !t.assignee
+            const wanted = resolvePerson(org, params.assignee)?.username ?? params.assignee.replace(/^@+/u, "").trim()
+            const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
+            return actual.toLowerCase() === wanted.toLowerCase()
           })
           total = filtered.length
           records = filtered.slice(offset, offset + limit)
@@ -164,7 +160,6 @@ export function createLocalBackend(dir = home) {
       return { people: filterAndPage(await listUnifiedIndex(db), org, {}).people }
     }),
     personAction: data => withDb(true, db => handleOrgAction(db, "/people", data)),
-    listProjects: () => withDb(false, async db => ({ projects: await listProjects(db) })),
     listTags: () => withDb(false, async db => {
       const org = await loadOrgState(db)
       return { tags: filterAndPage(await listUnifiedIndex(db), org, {}).tags }

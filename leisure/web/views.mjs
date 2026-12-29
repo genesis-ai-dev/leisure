@@ -689,7 +689,7 @@ function matchesClusterQuery(cluster, query) {
   const haystack = [
     cluster.name,
     cluster.summary,
-    cluster.topProject,
+    cluster.topFolder,
     ...(cluster.keywords ?? []),
     ...(cluster.topTags ?? []),
   ].filter(Boolean).join(" ").toLowerCase()
@@ -874,7 +874,7 @@ export function renderContextBar({
       el("span", "context-dates",
         `${ticketCountLabel(cluster.count ?? cluster.size)}${cluster.openCount != null ? ` · ${cluster.openCount} open` : ""}`),
     )
-    if (cluster.topProject) top.append(el("span", "source-badge", cluster.topProject))
+    if (cluster.topFolder) top.append(el("span", "source-badge", cluster.topFolder))
     if (editable) {
       const actions = el("div", "context-actions")
       const refreshBtn = el("button", "mini-btn", "Recompute")
@@ -1238,7 +1238,7 @@ export function renderManagePanel({
       )
       main.append(titleRow)
       const metaBits = []
-      if (cluster.topProject) metaBits.push(`Project: ${cluster.topProject}`)
+      if (cluster.topFolder) metaBits.push(`Folder: ${cluster.topFolder}`)
       if (cluster.topTags?.length) metaBits.push(cluster.topTags.map(t => `#${t}`).join(", "))
       if (cluster.keywords?.length) metaBits.push(`Terms: ${cluster.keywords.slice(0, 5).join(", ")}`)
       if (metaBits.length) main.append(el("div", "manage-item-meta", metaBits.join(" · ")))
@@ -1979,8 +1979,6 @@ function properties(ticket, {
   } else if (ticket.folder) {
     add("Folder", folderIcon(ticket.folder.color), el("span", "", ticket.folder.name))
   }
-
-  if (ticket.project) add("Project", name(ticket.project))
 
   if (ticket.cluster) {
     const pill = el("button", "cluster-prop-pill " + colorClass(ticket.cluster.color))

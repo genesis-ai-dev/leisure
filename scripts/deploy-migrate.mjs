@@ -71,6 +71,24 @@ export function migrate({
   console.log("\nApplying leisure/schema.sql...")
   runCmd(wranglerBin(), execArgs)
 
+  // Migrate legacy clusters.top_project column to top_folder if present.
+  const clusterColsOut = runCmd(wranglerBin(), [
+    "d1", "execute", db.name, modeFlag,
+    "-c", config,
+    "--command", "PRAGMA table_info(clusters);",
+    "--json",
+  ], { capture: true })
+  const clusterCols = new Set((JSON.parse(clusterColsOut)?.[0]?.results ?? []).map(r => r.name))
+  if (clusterCols.has("top_project") && !clusterCols.has("top_folder")) {
+    console.log("\nRenaming clusters.top_project -> top_folder...")
+    runCmd(wranglerBin(), [
+      "d1", "execute", db.name, modeFlag,
+      "-c", config,
+      "--command", "ALTER TABLE clusters RENAME COLUMN top_project TO top_folder;",
+      ...(local ? [] : ["--yes"]),
+    ])
+  }
+
   console.log("\nVerifying tables in D1...")
   const verifyArgs = [
     "d1", "execute", db.name, modeFlag,

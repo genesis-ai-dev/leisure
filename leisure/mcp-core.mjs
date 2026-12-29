@@ -21,7 +21,7 @@ export const TOOLS = [
   },
   {
     name: "list_issues",
-    description: "List or search Leisure tickets with optional filters (query, status/state, hideDone, project, assignee, labels/tags, cycle, folder, cluster, includeArchived, limit, offset).",
+    description: "List or search Leisure tickets with optional filters (query, status/state, hideDone, assignee, labels/tags, cycle, folder, cluster, includeArchived, limit, offset).",
     inputSchema: {
       type: "object",
       properties: {
@@ -29,7 +29,6 @@ export const TOOLS = [
         status: { type: "string", description: "Filter by status (Triage, Backlog, Dev Shaped Task, Todo, Dispatched, Fixed, Ready for QA, Awaiting Deployment, Deployed, Done, Cancelled, Duplicate, Archived)" },
         state: { type: "string", description: "Alias for status" },
         hideDone: { type: "boolean", description: "Exclude completed, deployed, cancelled, duplicate, and archived tickets (default false)" },
-        project: { type: "string", description: "Filter by project name (exact, case-insensitive)" },
         assignee: { type: "string", description: "Filter by assignee name, or 'none' for unassigned" },
         labels: { type: "array", items: { type: "string" }, description: "Filter by tags/labels" },
         tags: { type: "array", items: { type: "string" }, description: "Alias for labels" },
@@ -45,7 +44,7 @@ export const TOOLS = [
   },
   {
     name: "save_issue",
-    description: "Create a new Leisure ticket (when id is omitted) or update an existing ticket (when id is provided). Supports setting status/state, priority, assignee (null to clear), project, labels/tags, cycle, folder, relations, links, and archive state. To take a Todo ticket, use claim_issue instead of setting status to Dispatched.",
+    description: "Create a new Leisure ticket (when id is omitted) or update an existing ticket (when id is provided). Supports setting status/state, priority, assignee (null to clear), labels/tags, cycle, folder, relations, links, and archive state. To take a Todo ticket, use claim_issue instead of setting status to Dispatched.",
     inputSchema: {
       type: "object",
       properties: {
@@ -59,7 +58,6 @@ export const TOOLS = [
           description: "Priority 0-4 or None, Urgent, High, Medium, Low",
         },
         assignee: { type: ["string", "null"], description: "Assignee name, or null to unassign" },
-        project: { type: ["string", "null"], description: "Project name (e.g. Prototype Debugging, Editor V1), or null to clear" },
         labels: { type: "array", items: { type: "string" }, description: "Tags/labels (on create: initial tags; on update: replaces tags)" },
         tags: { type: "array", items: { type: "string" }, description: "Alias for labels" },
         addLabels: { type: "array", items: { type: "string" }, description: "Tags/labels to add without replacing existing tags (update only)" },
@@ -230,11 +228,6 @@ export const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "list_projects",
-    description: "List all projects currently referenced by Leisure tickets, with counts.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
     name: "list_cycles",
     description: "List all cycles with dates, status, and ticket progress.",
     inputSchema: { type: "object", properties: {} },
@@ -279,7 +272,7 @@ export const TOOLS = [
   },
   {
     name: "list_clusters",
-    description: "List automatically computed ticket clusters (grouped by text TF-IDF, shared tags, project, and relations), including keywords, cohesion scores, and ticket counts.",
+    description: "List automatically computed ticket clusters (grouped by text TF-IDF, shared tags, folder, and relations), including keywords, cohesion scores, and ticket counts.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -374,8 +367,6 @@ export function createMcpHandler(backend, { readLocalFile } = {}) {
         return await backend.personAction(args)
       case "list_issue_labels":
         return await backend.listTags()
-      case "list_projects":
-        return await backend.listProjects()
       case "list_cycles":
         return await backend.listCycles()
       case "save_cycle":

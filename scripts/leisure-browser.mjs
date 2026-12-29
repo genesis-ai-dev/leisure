@@ -72,6 +72,8 @@ try {
   await expect(page).toHaveTitle("Leisure · Team tickets")
   await expect(detail.getByRole("heading")).toHaveText(rows[54].title)
   await expect(detail.getByRole("link", { name: "Open in Linear" })).toHaveCount(0)
+  await expect(detail.locator(".properties dt", { hasText: "Project" })).toHaveCount(0)
+  await expect(page.locator("#ticket-project")).toHaveCount(0)
   await expect(page.locator("header.top")).not.toContainText("Linear mirror")
   await expect(page.locator("#freshness")).toHaveCount(0)
   await expect(detail.locator(".detail-sticky")).toHaveCSS("position", "sticky")

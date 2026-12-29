@@ -55,7 +55,7 @@ Available MCP tools:
 | Tool | Purpose |
 | --- | --- |
 | `get_issue` | Fetch a ticket by `AQU-###` or UUID (includes comments, tags, relations, `gitBranchName`). |
-| `list_issues` | Filter/search tickets by `query`, `status`/`state`, `hideDone`, `project`, `assignee`, `labels`/`tags`, `cycle`, `folder`, `cluster`. |
+| `list_issues` | Filter/search tickets by `query`, `status`/`state`, `hideDone`, `assignee`, `labels`/`tags`, `cycle`, `folder`, `cluster`. |
 | `save_issue` | Create a new ticket (omit `id`) or update an existing ticket (`id` provided). On update, `links` attaches links such as the pull request, `expectedStatus` makes the update conditional, and `comment` stores a comment in the same write. |
 | `save_comment` | Post a Markdown comment on a ticket (`issueId`, `body`, optional `author`). |
 | `list_comments` | List comments on a ticket. |
@@ -67,7 +67,6 @@ Available MCP tools:
 | `claim_issue` | Take a `Todo` ticket: `Todo` → `Dispatched` in one guarded write. Omit `id` to take the head of the queue. |
 | `list_issue_statuses` | List valid workflow statuses. |
 | `list_issue_labels` | List unified labels/tags with counts. |
-| `list_projects` | List projects with ticket counts. |
 | `list_cycles` / `save_cycle` | List or manage cycles. |
 | `list_folders` / `save_folder` | List or manage folders. |
 | `list_clusters` / `get_cluster` / `recompute_clusters` | Inspect or recompute automatic ticket clusters (auto-updated on ticket changes). |
@@ -85,7 +84,7 @@ aq claim AQU-123 --assignee "Ada" --json
 aq brief AQU-123 --json
 aq list "Todo" --json
 aq search "keyword" --json
-aq create "Fix bug" --status Triage --project "Prototype Debugging" --tag Bug --tag Editor --description "..." --json
+aq create "Fix bug" --status Triage --folder "Prototype Debugging" --tag Bug --tag Editor --description "..." --json
 aq ticket update AQU-123 --status Fixed --expect-status Dispatched --json
 aq ticket update AQU-123 --link https://github.com/org/repo/pull/1 --json
 aq ticket update AQU-123 --unassign --json

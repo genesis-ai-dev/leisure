@@ -1728,7 +1728,6 @@ function openTicketModal(ticket = null) {
 
   el("ticket-priority").value = String(priorityValue(ticket?.priority))
   el("ticket-assignee").value = ticket?.assigneePerson?.username ?? ticket?.assignee ?? ""
-  el("ticket-project").value = ticket?.project ?? ""
 
   const cycleSelect = el("ticket-cycle")
   const noCycle = document.createElement("option")
@@ -2835,7 +2834,6 @@ el("ticket-form").onsubmit = async event => {
     status: el("ticket-status").value,
     priority: Number(el("ticket-priority").value),
     assignee: el("ticket-assignee").value,
-    project: el("ticket-project").value,
     cycleId: el("ticket-cycle").value || null,
     folderId: el("ticket-folder").value || null,
     ...(uuid ? {} : { tags: el("ticket-tags").value }),

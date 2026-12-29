@@ -25,7 +25,7 @@ import {
 import { createRemoteClient, hasRemoteCredentials } from "./remote.mjs"
 import {
   addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
-  getLocalTicket, listProjects, livePickup, localIndexRows, mergeIndexRows,
+  getLocalTicket, livePickup, localIndexRows, mergeIndexRows,
   searchLocalIndexRows, updateLocalTicket,
 } from "./tickets.mjs"
 
@@ -46,10 +46,9 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   aq attach <AQU-###> <file>  Attach a screenshot or file to a ticket
   aq attachment <action>   list, add, download, delete ticket file attachments
   aq search voice rename   Search titles, descriptions, labels and comments
-  aq list [status]         List tickets (filter by status, --hide-done, --project, --assignee, --cycle, --folder, --cluster, --tag)
+  aq list [status]         List tickets (filter by status, --hide-done, --assignee, --cycle, --folder, --cluster, --tag)
   aq next                  Preview eligible Todo work without claiming it
   aq claim [AQU-123]       Take the next eligible Todo ticket, or the one named (Todo → Dispatched)
-  aq projects              List projects and ticket counts
   aq clusters              List automatic ticket clusters (updated on every ticket change)
   aq cluster <action> ...  list, show <id|name>, recompute [--include-archived|--exclude-archived]
   aq cycles                List cycles and progress
@@ -63,7 +62,6 @@ const help = `Leisure · Ticket tracker CLI (shared Cloudflare D1 API + offline 
   --hide-done              Exclude Done, Deployed, Cancelled, Duplicate, and Archived tickets
   --priority <0-4|name>    Ticket priority (None, Urgent, High, Medium, Low)
   --assignee <name>        Ticket assignee (or --unassign to clear)
-  --project <name>         Ticket project
   --title <text>           Updated ticket title
   --author <name>          Comment author
   --archive / --unarchive  Archive or unarchive a ticket
@@ -103,7 +101,7 @@ function collectedTags(values) {
 }
 
 async function filteredTickets(db, {
-  query = "", status = "", hideDone = false, project = "", assignee = "", cycle, folder, cluster, tags = [], anyTag = false, limit = 20,
+  query = "", status = "", hideDone = false, assignee = "", cycle, folder, cluster, tags = [], anyTag = false, limit = 20,
 }) {
   const org = await loadOrgState(db)
   const linearItems = query.trim() ? matches(db, query) : indexRows(db)
@@ -117,7 +115,7 @@ async function filteredTickets(db, {
     lane, hideDone, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset: 0,
   })
   const picked = []
-  for (let offset = 0; offset < filtered.total && (project || assignee || picked.length < limit); offset += 50) {
+  for (let offset = 0; offset < filtered.total && (assignee || picked.length < limit); offset += 50) {
     const page = offset === 0 ? filtered : filterAndPage(items, org, {
       lane, hideDone, cycleId, folderId, clusterId, tags, tagMode: anyTag ? "any" : "all", offset,
     })
@@ -129,7 +127,6 @@ async function filteredTickets(db, {
       ? await getLocalTicket(db, item.uuid)
       : ticket(db, String(item.number))
     if (!record) continue
-    if (project && String(record.project ?? "").trim().toLowerCase() !== project.trim().toLowerCase()) continue
     if (assignee) {
       if (assignee.trim().toLowerCase() === "none") {
         if (record.assignee) continue
@@ -167,7 +164,6 @@ async function runRemoteCli(cmd, args, values, limit) {
         ...(statusVal !== undefined ? { status: statusVal } : {}),
         ...(values.priority !== undefined ? { priority: values.priority } : {}),
         ...(values.unassign ? { assignee: null } : values.assignee !== undefined ? { assignee: values.assignee } : {}),
-        ...(values.project !== undefined ? { project: values.project } : {}),
         ...(values.cycle !== undefined ? { cycle: values.cycle } : {}),
         ...(values.folder !== undefined ? { folder: values.folder } : {}),
         ...(tags.length ? { tags } : {}),
@@ -185,7 +181,6 @@ async function runRemoteCli(cmd, args, values, limit) {
         ...(statusVal !== undefined ? { status: statusVal } : {}),
         ...(values.priority !== undefined ? { priority: values.priority } : {}),
         ...(values.unassign ? { assignee: null } : values.assignee !== undefined ? { assignee: values.assignee } : {}),
-        ...(values.project !== undefined ? { project: values.project } : {}),
         ...(archived !== undefined ? { archived } : {}),
         ...(values.cycle !== undefined ? { cycle: values.cycle } : {}),
         ...(values.folder !== undefined ? { folder: values.folder } : {}),
@@ -267,7 +262,6 @@ async function runRemoteCli(cmd, args, values, limit) {
       query,
       status,
       hideDone: !!values["hide-done"],
-      project: values.project,
       assignee: values.assignee,
       cycle: values.cycle,
       folder: values.folder,
@@ -297,12 +291,6 @@ async function runRemoteCli(cmd, args, values, limit) {
       ...(values.assignee ? { assignee: values.assignee } : {}),
     })
     return show(values.json ? JSON.stringify({ result }) : formatClaim(result))
-  }
-
-  if (cmd === "projects") {
-    const { projects } = await client.listProjects()
-    if (values.json) return show(JSON.stringify({ result: projects }))
-    return show(projects.map(p => `${p.name}  (${p.active} active / ${p.total} total)`).join("\n") || "No projects")
   }
 
   if (cmd === "clusters" || cmd === "cluster") {
@@ -507,7 +495,6 @@ async function runTicketCli(cmd, args, values) {
         status: statusVal,
         priority: values.priority,
         assignee: values.unassign ? null : values.assignee,
-        project: values.project,
         cycleId: resolveCycleId(values.cycle),
         folderId: resolveFolderId(values.folder),
         tags,
@@ -527,7 +514,6 @@ async function runTicketCli(cmd, args, values) {
         ...(statusVal !== undefined ? { status: statusVal } : {}),
         ...(values.priority !== undefined ? { priority: values.priority } : {}),
         ...(values.unassign ? { assignee: null } : values.assignee !== undefined ? { assignee: values.assignee } : {}),
-        ...(values.project !== undefined ? { project: values.project } : {}),
         ...(archived !== undefined ? { archived } : {}),
         ...(values.cycle !== undefined ? { cycleId: resolveCycleId(values.cycle) } : {}),
         ...(values.folder !== undefined ? { folderId: resolveFolderId(values.folder) } : {}),
@@ -827,7 +813,6 @@ async function main() {
       priority: { type: "string" },
       assignee: { type: "string" },
       unassign: { type: "boolean" },
-      project: { type: "string" },
       title: { type: "string" },
       author: { type: "string" },
       archive: { type: "boolean" },
@@ -873,7 +858,7 @@ async function main() {
   }
 
   const remoteCapable = [
-    "create", "ticket", "attach", "attachment", "attachments", "brief", "list", "search", "next", "claim", "projects",
+    "create", "ticket", "attach", "attachment", "attachments", "brief", "list", "search", "next", "claim",
     "cycle", "cycles", "folder", "folders", "tag", "tags", "cluster", "clusters",
   ]
   if (remoteCapable.includes(cmd) && shouldUseRemote(values)) {
@@ -953,16 +938,6 @@ async function main() {
       db.close()
     }
   }
-  if (cmd === "projects") {
-    const db = openLedger(home, false)
-    try {
-      const projects = await listProjects(db)
-      if (values.json) return show(JSON.stringify({ result: projects }))
-      return show(projects.map(p => `${p.name}  (${p.active} active / ${p.total} total)`).join("\n") || "No projects")
-    } finally {
-      db.close()
-    }
-  }
   if (!["sync","verify","status","shadow","brief","search","list","next"].includes(cmd)) {
     throw new Error("Unknown command. See aq help.")
   }
@@ -994,7 +969,7 @@ async function main() {
     db.exec("BEGIN")
     const tags = collectedTags(values)
     const statusVal = values.status ?? values.state
-    const hasOrgFilters = !!(values.cycle || values.folder || values.cluster || tags.length || values.project || values.assignee || values["hide-done"])
+    const hasOrgFilters = !!(values.cycle || values.folder || values.cluster || tags.length || values.assignee || values["hide-done"])
     let info, result
     if (cmd === "list" || cmd === "search") {
       info = meta(db)
@@ -1009,7 +984,6 @@ async function main() {
         query: cmd === "search" ? args.join(" ") : "",
         status: cmd === "list" ? (args.join(" ").trim() || statusVal || "") : (statusVal || ""),
         hideDone: !!values["hide-done"],
-        project: values.project ?? "",
         assignee: values.assignee ?? "",
         cycle: values.cycle,
         folder: values.folder,

@@ -22,7 +22,7 @@ describe("Leisure read-only mirror", () => {
       title: "Example report",
       labels: [],
       comments: [],
-      project: "Leisure",
+      folder: { name: "Leisure" },
       status: "Todo",
       description: "Example description",
       assignee: "Ada",

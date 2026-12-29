@@ -12,7 +12,9 @@ import { createRemoteClient } from "../leisure/remote.mjs"
 import { createMcpHandler } from "../leisure/mcp.mjs"
 import { analyzeTickets, ensureClustersFresh, listClusters, recomputeClusters } from "../leisure/clusters.mjs"
 import { install, openLedger } from "../leisure/local.mjs"
-import { addTicketTag, loadOrgState, removeTicketTag } from "../leisure/organize.mjs"
+import {
+  addTicketTag, createFolder, loadOrgState, removeTicketTag, setTicketFolder, updateFolder,
+} from "../leisure/organize.mjs"
 import { publishSQL, schema, sha, snapshot } from "../leisure/snapshot.mjs"
 import {
   addLocalComment, createLocalTicket, deleteLocalTicket, updateLocalTicket,
@@ -63,68 +65,93 @@ function makeWorkerHarness(seedRows = []) {
   return { sqlite, env, client }
 }
 
-function themedSampleSet() {
+const THEME_FOLDERS = {
+  "AQU-1": "Identity",
+  "AQU-2": "Identity",
+  "AQU-3": "Identity",
+  "AQU-4": "Editor",
+  "AQU-5": "Editor",
+  "AQU-6": "Billing",
+  "AQU-7": "Billing",
+  "AQU-8": "Operations",
+  "AQU-9": "Identity",
+}
+
+async function seedThemeFolders(db, tickets) {
+  const byName = new Map()
+  for (const name of new Set(Object.values(THEME_FOLDERS))) {
+    byName.set(name, await createFolder(db, { name }))
+  }
+  for (const t of tickets) {
+    const folderName = THEME_FOLDERS[t.id]
+    if (folderName) await setTicketFolder(db, t.uuid, byName.get(folderName).id)
+  }
+  return byName
+}
+
+function themedSampleSet({ withFolderField = false } = {}) {
+  const folderFor = id => (withFolderField ? { folder: THEME_FOLDERS[id] } : {})
   return [
     sample(1, {
       title: "OAuth login token refresh expires prematurely",
       description: "JWT session cookies drop before the 30 minute OAuth refresh window.",
-      project: "Identity",
+      ...folderFor("AQU-1"),
       labels: ["Auth", "Security"],
       status: "Todo",
     }),
     sample(2, {
       title: "Fix OAuth session refresh race on login",
       description: "Concurrent JWT token refresh calls revoke the active login session cookie.",
-      project: "Identity",
+      ...folderFor("AQU-2"),
       labels: ["Auth", "Security"],
       status: "Dispatched",
     }),
     sample(3, {
       title: "Support SSO OAuth login token revocation",
       description: "Ensure OAuth logout immediately invalidates JWT session cookies across tabs.",
-      project: "Identity",
+      ...folderFor("AQU-3"),
       labels: ["Auth"],
       status: "Todo",
     }),
     sample(4, {
       title: "WebGL canvas viewport zoom flickers on retina displays",
       description: "Canvas shader rendering glitches when zooming the WebGL viewport rapidly.",
-      project: "Editor",
+      ...folderFor("AQU-4"),
       labels: ["Canvas", "Graphics"],
       status: "Todo",
     }),
     sample(5, {
       title: "Optimize WebGL canvas pan and viewport zoom",
       description: "Reduce frame drops during WebGL canvas rendering and smooth viewport zoom.",
-      project: "Editor",
+      ...folderFor("AQU-5"),
       labels: ["Canvas", "Graphics"],
       status: "Backlog",
     }),
     sample(6, {
       title: "Stripe webhook invoice retry fails for annual billing",
       description: "Billing invoices fail to reconcile when Stripe webhook retries arrive out of order.",
-      project: "Billing",
+      ...folderFor("AQU-6"),
       labels: ["Payments"],
       status: "Todo",
     }),
     sample(7, {
       title: "Add PDF receipt export for Stripe billing invoices",
       description: "Customers need downloadable Stripe billing invoices for annual subscriptions.",
-      project: "Billing",
+      ...folderFor("AQU-7"),
       labels: ["Payments"],
       status: "Todo",
     }),
     sample(8, {
       title: "Completely unrelated office plant watering reminder",
       description: "Water the lobby fern every Tuesday morning.",
-      project: "Operations",
+      ...folderFor("AQU-8"),
       labels: ["Facilities"],
       status: "Backlog",
     }),
     sample(9, {
       title: "Legacy OAuth token cookie migration",
       description: "Migrate deprecated OAuth session cookies to new JWT signing keys.",
-      project: "Identity",
+      ...folderFor("AQU-9"),
       labels: ["Auth"],
       status: "Done",
       archivedAt: "2026-12-10T00:00:00Z",
@@ -134,7 +161,7 @@ function themedSampleSet() {
 
 describe("Automatic ticket cluster analysis", () => {
   it("groups tickets into coherent domain clusters, excludes archived by default, and respects relations", () => {
-    const tickets = themedSampleSet()
+    const tickets = themedSampleSet({ withFolderField: true })
     const active = analyzeTickets(tickets, { includeArchived: false })
 
     // 8 active tickets -> 3 clusters (Auth: 3, Canvas: 2, Billing: 2) + 1 unclustered outlier
@@ -152,13 +179,13 @@ describe("Automatic ticket cluster analysis", () => {
 
     expect(authCluster).toBeDefined()
     expect(authCluster.ticketIds.sort()).toEqual(["AQU-1", "AQU-2", "AQU-3"])
-    expect(authCluster.topProject).toBe("Identity")
+    expect(authCluster.topFolder).toBe("Identity")
     expect(authCluster.cohesion).toBeGreaterThan(0.25)
     expect(authCluster.keywords.length).toBeGreaterThan(0)
 
     expect(canvasCluster).toBeDefined()
     expect(canvasCluster.ticketIds.sort()).toEqual(["AQU-4", "AQU-5"])
-    expect(canvasCluster.topProject).toBe("Editor")
+    expect(canvasCluster.topFolder).toBe("Editor")
 
     expect(billingCluster).toBeDefined()
     expect(billingCluster.ticketIds.sort()).toEqual(["AQU-6", "AQU-7"])
@@ -185,6 +212,7 @@ describe("Automatic ticket cluster analysis", () => {
     try {
       const seed = themedSampleSet()
       install(db, snapshot(seed, "2026-12-18T00:00:00Z"))
+      const folders = await seedThemeFolders(db, seed)
       await ensureClustersFresh(db)
 
       const initial = await listClusters(db)
@@ -195,7 +223,7 @@ describe("Automatic ticket cluster analysis", () => {
       const created = await createLocalTicket(db, {
         title: "Add keyboard shortcuts for WebGL canvas viewport zoom",
         description: "Support Cmd+/- zoom controls in the WebGL canvas shader viewport.",
-        project: "Editor",
+        folderId: folders.get("Editor").id,
         tags: ["Canvas", "Graphics"],
       })
       let org = await loadOrgState(db)
@@ -208,7 +236,7 @@ describe("Automatic ticket cluster analysis", () => {
         id: created.id,
         title: "Handle Stripe billing invoice webhook timeout",
         description: "Retry failed Stripe billing invoice webhook deliveries gracefully.",
-        project: "Billing",
+        folderId: folders.get("Billing").id,
         tags: ["Payments"],
       })
       org = await loadOrgState(db)
@@ -258,6 +286,11 @@ describe("Automatic ticket cluster analysis", () => {
       expect(org.ticketCluster.get(standaloneA.uuid)?.clusterId).toBeTruthy()
       await removeTicketTag(db, standaloneA.id, "Observability")
       expect((await listClusters(db)).meta.updatedAt).toBeTruthy()
+
+      // 7. Renaming a folder automatically refreshes cluster topFolder metadata
+      await updateFolder(db, { id: folders.get("Identity").id, name: "Auth Platform" })
+      const renamedClusters = await listClusters(db)
+      expect(renamedClusters.clusters.find(c => c.topFolder === "Auth Platform")).toBeDefined()
     } finally {
       db.close()
       cleanup(dir)
@@ -265,22 +298,25 @@ describe("Automatic ticket cluster analysis", () => {
   })
 
   it("exposes clusters through Worker REST API, Remote Client, and MCP server", async () => {
-    const { sqlite, client } = makeWorkerHarness(themedSampleSet())
+    const seed = themedSampleSet()
+    const { sqlite, env, client } = makeWorkerHarness(seed)
     const handle = createMcpHandler(client)
     try {
+      await seedThemeFolders(env.DB, seed)
       // REST API automatically computes clusters on first read
       const res = await client.listClusters()
       expect(res.clusters).toHaveLength(3)
       expect(res.meta.clusteredCount).toBe(7)
       expect(res.unclustered).toBe(1)
 
-      const authCluster = res.clusters.find(c => c.topProject === "Identity")
+      const authCluster = res.clusters.find(c => c.topFolder === "Identity")
       expect(authCluster).toBeDefined()
 
       // Detail endpoint returns member tickets with similarity scores
       const detail = await client.getCluster(authCluster.id)
       expect(detail.cluster.id).toBe(authCluster.id)
       expect(detail.tickets.map(t => t.id).sort()).toEqual(["AQU-1", "AQU-2", "AQU-3"])
+      expect(detail.tickets[0].folder?.name).toBe("Identity")
       expect(detail.tickets[0].clusterScore).toBeGreaterThan(0)
       expect(detail.tickets[0].similarTickets.length).toBeGreaterThan(0)
 
@@ -299,7 +335,7 @@ describe("Automatic ticket cluster analysis", () => {
       const created = await client.createIssue({
         title: "OAuth token expiry audit logging",
         description: "Log JWT session refresh failures for OAuth login flows.",
-        project: "Identity",
+        folder: "Identity",
         labels: ["Auth"],
       })
       expect(created.cluster?.id).toBe(authCluster.id)
@@ -335,8 +371,10 @@ describe("Automatic ticket cluster analysis", () => {
   })
 
   it("serves clusters and supports recompute & filtering in the hosted dashboard Worker", async () => {
-    const hosted = fixture(themedSampleSet())
+    const seed = themedSampleSet()
+    const hosted = fixture(seed)
     hosted.gate.status = 200
+    await seedThemeFolders(hosted.env.DB, seed)
     let cookie = ""
     const post = async (path, body = {}) => {
       const res = await dashboard(new Request(site + path, {
@@ -360,7 +398,7 @@ describe("Automatic ticket cluster analysis", () => {
       expect(listed.clusterMeta.clusteredCount).toBe(7)
       expect(listed.unassigned.cluster).toBe(1)
 
-      const canvasCluster = listed.clusters.find(c => c.topProject === "Editor")
+      const canvasCluster = listed.clusters.find(c => c.topFolder === "Editor")
       const filtered = await (await post("/list", { clusterId: canvasCluster.id })).json()
       expect(filtered.total).toBe(2)
       expect(filtered.rows.map(r => r.id).sort()).toEqual(["AQU-4", "AQU-5"])
@@ -379,11 +417,13 @@ describe("Automatic ticket cluster analysis", () => {
     }
   })
 
-  it("supports cluster listing, inspection, filtering, and recompute via the aq CLI", () => {
+  it("supports cluster listing, inspection, filtering, and recompute via the aq CLI", async () => {
     const dir = temp()
     try {
       const db = openLedger(dir, true)
-      install(db, snapshot(themedSampleSet(), "2026-12-18T00:00:00Z"))
+      const seed = themedSampleSet()
+      install(db, snapshot(seed, "2026-12-18T00:00:00Z"))
+      await seedThemeFolders(db, seed)
       db.close()
 
       const runCli = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], {
@@ -395,7 +435,7 @@ describe("Automatic ticket cluster analysis", () => {
       expect(listed.result.clusters).toHaveLength(3)
       expect(listed.result.unclustered).toBe(1)
 
-      const authCluster = listed.result.clusters.find(c => c.topProject === "Identity")
+      const authCluster = listed.result.clusters.find(c => c.topFolder === "Identity")
       const shown = runCli("cluster", "show", authCluster.id, "--json")
       expect(shown.result.tickets.map(t => t.id).sort()).toEqual(["AQU-1", "AQU-2", "AQU-3"])
 
@@ -461,6 +501,34 @@ describe("Automatic ticket cluster analysis", () => {
       expect(afterBg.clusterMeta.clusteredCount).toBe(5)
     } finally {
       hosted.close()
+    }
+  })
+
+  it("migrates legacy clusters.top_project column to top_folder cleanly", async () => {
+    const db = new DatabaseSync(":memory:")
+    db.exec(schema.replace("top_folder TEXT NOT NULL DEFAULT ''", "top_project TEXT NOT NULL DEFAULT ''"))
+    try {
+      const seed = themedSampleSet()
+      const snap = snapshot(seed, "2026-12-18T00:00:00Z")
+      db.exec([...publishSQL(snap, "empty")].join("\n"))
+      // Seed a legacy cluster row before migration to verify read fallback works on unmigrated DBs.
+      db.prepare(`INSERT INTO clusters
+        (id, name, summary, color, keywords, top_tags, top_project, size, cohesion, created_at, updated_at)
+        VALUES ('legacy-1', 'Legacy', 'Summary', 'teal', '[]', '[]', 'OldProj', 2, 0.5, '2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z')`).run()
+
+      const before = await loadOrgState(db)
+      expect(before.clusters[0].topFolder).toBe("OldProj")
+
+      await seedThemeFolders(db, seed)
+      await ensureClustersFresh(db)
+      const cols = new Set(db.prepare("PRAGMA table_info(clusters)").all().map(c => c.name))
+      expect(cols.has("top_folder")).toBe(true)
+      expect(cols.has("top_project")).toBe(false)
+
+      const listed = await listClusters(db)
+      expect(listed.clusters.find(c => c.topFolder === "Identity")).toBeDefined()
+    } finally {
+      db.close()
     }
   })
 })

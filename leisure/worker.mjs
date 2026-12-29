@@ -14,7 +14,7 @@ import {
 } from "./organize.mjs"
 import {
   addLocalComment, branchSlugForTicket, claimLocalTicket, createLocalTicket, deleteLocalTicket,
-  fetchTicketsByIndex, getAnyTicket, listProjects, listUnifiedIndex, livePickup,
+  fetchTicketsByIndex, getAnyTicket, listUnifiedIndex, livePickup,
   updateLocalTicket,
 } from "./tickets.mjs"
 
@@ -108,7 +108,6 @@ async function listIssuesData(db, params = {}) {
   const org = await loadOrgState(db)
   const query = String(params.query ?? "")
   const status = String(params.status ?? params.state ?? "")
-  const project = String(params.project ?? "").trim()
   const assignee = String(params.assignee ?? "").trim()
   const cycleParam = String(params.cycle ?? "").trim()
   const folderParam = String(params.folder ?? "").trim()
@@ -164,17 +163,13 @@ async function listIssuesData(db, params = {}) {
 
   let records
   let total
-  if (project || assignee) {
+  if (assignee) {
     const loaded = await fetchTicketsByIndex(db, allMatched)
     const filtered = loaded.filter(t => {
-      if (project && String(t.project ?? "").trim().toLowerCase() !== project.toLowerCase()) return false
-      if (assignee) {
-        if (assignee.toLowerCase() === "none") return !t.assignee
-        const wanted = resolvePerson(org, assignee)?.username ?? assignee.replace(/^@+/u, "").trim()
-        const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
-        if (actual.toLowerCase() !== wanted.toLowerCase()) return false
-      }
-      return true
+      if (assignee.toLowerCase() === "none") return !t.assignee
+      const wanted = resolvePerson(org, assignee)?.username ?? assignee.replace(/^@+/u, "").trim()
+      const actual = resolvePerson(org, t.assignee)?.username ?? String(t.assignee ?? "").trim()
+      return actual.toLowerCase() === wanted.toLowerCase()
     })
     total = filtered.length
     records = filtered.slice(offsetRaw, offsetRaw + limitRaw)
@@ -199,7 +194,6 @@ async function handleListIssues(db, searchParams) {
   const data = await listIssuesData(db, {
     query: searchParams.get("query") ?? "",
     status: searchParams.get("status") ?? searchParams.get("state") ?? "",
-    project: searchParams.get("project") ?? "",
     assignee: searchParams.get("assignee") ?? "",
     cycle: searchParams.get("cycle") ?? "",
     folder: searchParams.get("folder") ?? "",
@@ -297,7 +291,6 @@ function createWorkerMcpBackend(env, actor) {
       return { people: filterAndPage(await listUnifiedIndex(db), org, {}).people }
     },
     personAction: data => handleOrgAction(db, "/people", data),
-    listProjects: async () => ({ projects: await listProjects(db) }),
     listTags: async () => {
       await rolloverExpiredCycles(db)
       const org = await loadOrgState(db)
@@ -414,7 +407,7 @@ export default {
       if (!actor) return reply({ error: "Denied" }, 401)
       const db = env.DB
 
-      // Live Leisure ticket & organization API (/v1/issues, /v1/queue/next, /v1/queue/claim, /v1/cycles, /v1/folders, /v1/tags, /v1/projects, /v1/statuses)
+      // Live Leisure ticket & organization API (/v1/issues, /v1/queue/next, /v1/queue/claim, /v1/cycles, /v1/folders, /v1/tags, /v1/statuses)
       if (pathname === "/v1/issues") {
         if (request.method === "GET") return await handleListIssues(db, searchParams)
         if (request.method === "POST") {
@@ -579,11 +572,6 @@ export default {
           return reply(await handleOrgAction(db, "/statuses", parsed.data))
         }
         return reply({ error: "Method not allowed" }, 405)
-      }
-
-      if (pathname === "/v1/projects") {
-        if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405)
-        return reply({ projects: await listProjects(db) })
       }
 
       if (pathname === "/v1/clusters") {

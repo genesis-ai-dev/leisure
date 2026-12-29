@@ -373,7 +373,6 @@ export async function createLocalTicket(db, input, now = Date.now(), { scheduleC
   const status = cleanStatus(input?.status ?? input?.state, defaultStatus, allowedStatuses)
   const priority = cleanPriority(input?.priority, 0)
   const assignee = await resolveCanonicalAssignee(io, input?.assignee)
-  const project = cleanLine(input?.project, MAX_FIELD, "Project", false)
   const cycleId = cleanLine(input?.cycleId, 64, "Cycle ID", false)
   const folderId = cleanLine(input?.folderId, 64, "Folder ID", false)
   const tags = cleanTagsInput([
@@ -407,7 +406,6 @@ export async function createLocalTicket(db, input, now = Date.now(), { scheduleC
       status,
       priority,
       assignee,
-      project,
       labels: [],
       comments: [],
       documents: [],
@@ -612,8 +610,6 @@ export async function updateLocalTicket(db, input, now = Date.now(), { scheduleC
       ? cleanPriority(input.priority, ticket.priority?.value ?? 0) : ticket.priority
     const nextAssignee = resolvedAssignee !== undefined
       ? resolvedAssignee : ticket.assignee
-    const nextProject = input?.project !== undefined
-      ? cleanLine(input.project, MAX_FIELD, "Project", false) : ticket.project
     const nextRelations = mergeRelations(ticket.relations, input)
 
     let nextArchivedAt = ticket.archivedAt ?? null
@@ -636,7 +632,6 @@ export async function updateLocalTicket(db, input, now = Date.now(), { scheduleC
       status: nextStatus,
       priority: nextPriority,
       assignee: nextAssignee,
-      project: nextProject,
       relations: nextRelations,
       archivedAt: nextArchivedAt,
       stateHistory: history,
@@ -692,7 +687,7 @@ export async function updateLocalTicket(db, input, now = Date.now(), { scheduleC
 
   const affectsClusters = input?.title !== undefined
     || input?.description !== undefined
-    || input?.project !== undefined
+    || nextFolderId !== undefined
     || input?.archived !== undefined
     || input?.relations !== undefined
     || input?.blockedBy !== undefined
@@ -845,7 +840,6 @@ export async function searchLocalIndexRows(db, query) {
       p.title,
       p.description,
       p.assignee,
-      p.project,
       ...(p.labels ?? []),
       ...(p.comments ?? []).map(c => c.body),
       ...(p.documents ?? []).map(d => d.content),
@@ -945,7 +939,7 @@ export async function listUnifiedIndex(db, query = "") {
            AND NOT EXISTS (
              SELECT 1 FROM json_each(?) AS term
              WHERE instr(lower(json_extract(payload, '$.id', '$.title', '$.description',
-               '$.comments', '$.labels', '$.documents', '$.project', '$.assignee')), term.value)=0
+               '$.comments', '$.labels', '$.documents', '$.assignee')), term.value)=0
            ) ORDER BY number DESC`,
         JSON.stringify(unique),
       )
@@ -1040,13 +1034,17 @@ export async function livePickup(db, org) {
     next: candidates[0]?.id ?? null,
     eligible: candidates.length,
     held,
-    candidates: candidates.slice(0, 20).map(c => ({
-      id: c.id,
-      title: c.title,
-      priority: c.priority,
-      project: c.project,
-      assignee: c.assignee,
-    })),
+    candidates: candidates.slice(0, 20).map(c => {
+      const folderId = org?.ticketFolder?.get(c.uuid) ?? null
+      const folder = folderId ? org?.folderById?.get(folderId)?.name ?? null : null
+      return {
+        id: c.id,
+        title: c.title,
+        priority: c.priority,
+        folder,
+        assignee: c.assignee,
+      }
+    }),
   }
 }
 
@@ -1119,29 +1117,4 @@ export async function claimLocalTicket(db, input = {}, org, now = Date.now(), { 
     }
   }
   return { claimed: false, reason: "contended", eligible: queue.eligible, held: queue.held }
-}
-
-export async function listProjects(db) {
-  const io = adapter(db)
-  const localRows = await safeAll(io,
-    "SELECT number, uuid, archived, json_extract(payload,'$.project') AS project FROM local_tickets")
-  const linearRows = await safeAll(io,
-    `SELECT number, uuid, archived, json_extract(payload,'$.project') AS project
-     FROM tickets WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)`)
-  const localUuids = new Set(localRows.map(r => r.uuid))
-  const localNums = new Set(localRows.map(r => r.number))
-  const combined = [
-    ...localRows,
-    ...linearRows.filter(r => !localUuids.has(r.uuid) && !localNums.has(r.number)),
-  ]
-  const counts = new Map()
-  for (const row of combined) {
-    const name = typeof row.project === "string" ? row.project.trim() : ""
-    if (!name) continue
-    const entry = counts.get(name) ?? { name, total: 0, active: 0 }
-    entry.total++
-    if (!row.archived) entry.active++
-    counts.set(name, entry)
-  }
-  return [...counts.values()].sort((a, b) => b.active - a.active || a.name.localeCompare(b.name))
 }

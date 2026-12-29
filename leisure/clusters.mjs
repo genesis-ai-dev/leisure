@@ -136,6 +136,24 @@ function isMissingTableError(err) {
   return /no such table/i.test(err?.message ?? "")
 }
 
+function isMissingColumnError(err) {
+  return /no such column|has no column named/i.test(err?.message ?? "")
+}
+
+const SELECT_CLUSTERS_SQL =
+  "SELECT id,name,summary,color,keywords,top_tags,top_folder,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC"
+const SELECT_CLUSTERS_LEGACY_SQL =
+  "SELECT id,name,summary,color,keywords,top_tags,top_project AS top_folder,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC"
+
+async function readClusterRows(io) {
+  try {
+    return await safeAll(io, SELECT_CLUSTERS_SQL)
+  } catch (err) {
+    if (isMissingColumnError(err)) return await safeAll(io, SELECT_CLUSTERS_LEGACY_SQL)
+    throw err
+  }
+}
+
 function fnv1aHex(text) {
   let hash = 0x811c9dc5
   for (let i = 0; i < text.length; i++) {
@@ -383,7 +401,7 @@ function clusterConnectedComponent(nodes, graph, simLookup, mergeThreshold, maxC
 }
 
 /**
- * Pure, deterministic ticket cluster analysis using TF-IDF + tags/project + explicit relations.
+ * Pure, deterministic ticket cluster analysis using TF-IDF + tags/folder + explicit relations.
  */
 export function analyzeTickets(rawTickets, options = {}) {
   const {
@@ -481,17 +499,19 @@ export function analyzeTickets(rawTickets, options = {}) {
       addWeight(`tag:${tag.toLowerCase()}`, 2.2)
     }
 
-    // 6. Project (weight 1.5)
-    const project = typeof ticket.project === "string" ? ticket.project.trim() : ""
-    if (project) {
-      addWeight(`proj:${project.toLowerCase()}`, 1.5)
+    // 6. Folder (weight 1.5)
+    const folder = (typeof ticket.folder === "string"
+      ? ticket.folder
+      : (ticket.folder?.name ?? ticket.folderName ?? "")).trim()
+    if (folder) {
+      addWeight(`folder:${folder.toLowerCase()}`, 1.5)
     }
 
     return {
       idx,
       ticket,
       tags,
-      project,
+      folder,
       relations: extractRelationIds(ticket),
       tf,
     }
@@ -516,7 +536,7 @@ export function analyzeTickets(rawTickets, options = {}) {
     let normSq = 0
     for (const [feature, rawTf] of doc.tf) {
       const freq = df.get(feature) ?? 0
-      if (freq > maxDf && !feature.startsWith("proj:")) continue
+      if (freq > maxDf && !feature.startsWith("folder:")) continue
       const idf = Math.log((N + 1) / (freq + 1)) + 1
       const w = (1 + Math.log(rawTf)) * idf
       vec.set(feature, w)
@@ -651,7 +671,7 @@ export function analyzeTickets(rawTickets, options = {}) {
     const featureScores = new Map()
     const featureDocHits = new Map()
     const tagCounts = new Map()
-    const projectCounts = new Map()
+    const folderCounts = new Map()
     let openCount = 0
 
     for (const idx of members) {
@@ -671,11 +691,11 @@ export function analyzeTickets(rawTickets, options = {}) {
         entry.count++
         tagCounts.set(key, entry)
       }
-      if (doc.project) {
-        const key = doc.project.toLowerCase()
-        const entry = projectCounts.get(key) ?? { name: doc.project, count: 0 }
+      if (doc.folder) {
+        const key = doc.folder.toLowerCase()
+        const entry = folderCounts.get(key) ?? { name: doc.folder, count: 0 }
         entry.count++
-        projectCounts.set(key, entry)
+        folderCounts.set(key, entry)
       }
     }
 
@@ -711,9 +731,9 @@ export function analyzeTickets(rawTickets, options = {}) {
       .slice(0, 4)
       .map(t => t.name)
 
-    const bestProject = [...projectCounts.values()]
+    const bestFolder = [...folderCounts.values()]
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0]
-    const topProject = bestProject && bestProject.count / members.length >= 0.5 ? bestProject.name : ""
+    const topFolder = bestFolder && bestFolder.count / members.length >= 0.5 ? bestFolder.name : ""
 
     // Average pairwise similarity (cohesion)
     let pairSum = 0
@@ -741,20 +761,20 @@ export function analyzeTickets(rawTickets, options = {}) {
     if (nameParts.length >= 2) {
       name = `${nameParts[0]} & ${nameParts[1]}`
     } else if (nameParts.length === 1) {
-      name = topProject && !nameParts[0].toLowerCase().includes(topProject.toLowerCase())
-        ? `${topProject} · ${nameParts[0]}`
+      name = topFolder && !nameParts[0].toLowerCase().includes(topFolder.toLowerCase())
+        ? `${topFolder} · ${nameParts[0]}`
         : nameParts[0]
     } else if (topTags.length) {
       name = topTags.slice(0, 2).join(" & ")
-    } else if (topProject) {
-      name = topProject
+    } else if (topFolder) {
+      name = topFolder
     } else {
       name = "Related Tickets"
     }
     if (name.length > 60) name = name.slice(0, 59).trimEnd() + "…"
 
     const summaryParts = [`${members.length} tickets (${openCount} open)`]
-    if (topProject) summaryParts.push(`Project: ${topProject}`)
+    if (topFolder) summaryParts.push(`Folder: ${topFolder}`)
     if (topTags.length) summaryParts.push(`Tags: ${topTags.slice(0, 3).map(t => `#${t}`).join(", ")}`)
     if (keywords.length) summaryParts.push(`Terms: ${keywords.slice(0, 4).map(k => k.label).join(", ")}`)
 
@@ -764,14 +784,14 @@ export function analyzeTickets(rawTickets, options = {}) {
       summary: summaryParts.join(" · "),
       keywords: keywords.map(k => k.label),
       topTags,
-      topProject,
+      topFolder,
       size: members.length,
       openCount,
       cohesion,
       signature: [
         ...keywords.slice(0, 3).map(k => k.stem),
         ...topTags.slice(0, 2).map(t => t.toLowerCase()),
-        topProject.toLowerCase(),
+        topFolder.toLowerCase(),
       ].filter(Boolean).join("|") || members.map(i => docs[i].ticket.uuid).sort().join("|"),
     }
   })
@@ -819,7 +839,7 @@ export function analyzeTickets(rawTickets, options = {}) {
       color,
       keywords: item.keywords,
       topTags: item.topTags,
-      topProject: item.topProject,
+      topFolder: item.topFolder,
       size: item.size,
       openCount: item.openCount,
       cohesion: item.cohesion,
@@ -877,7 +897,7 @@ export function formatClusterRow(row) {
     color: row.color || "teal",
     keywords: parseJsonArray(row.keywords),
     topTags: parseJsonArray(row.top_tags),
-    topProject: row.top_project ?? "",
+    topFolder: row.top_folder ?? row.top_project ?? "",
     size: Number(row.size ?? 0),
     cohesion: Number(row.cohesion ?? 0),
     createdAt: row.created_at ?? null,
@@ -914,6 +934,8 @@ export async function computeClusterFingerprint(db, includeArchived = false) {
     "SELECT digest, total FROM current_snapshot WHERE singleton=1",
     "SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS max_upd, COALESCE(SUM(archived), 0) AS arch FROM local_tickets",
     "SELECT COUNT(*) AS n, COALESCE(MAX(assigned_at), '') AS max_at FROM ticket_tags",
+    "SELECT COUNT(*) AS n, COALESCE(MAX(assigned_at), '') AS max_at FROM ticket_folders",
+    "SELECT id, name FROM folders ORDER BY id ASC",
   ]
   let rows
   try {
@@ -925,11 +947,15 @@ export async function computeClusterFingerprint(db, includeArchived = false) {
   const snap = rows[0]?.[0]
   const local = rows[1]?.[0]
   const tags = rows[2]?.[0]
+  const ticketFolders = rows[3]?.[0]
+  const folderRows = rows[4] ?? []
+  const folderSig = fnv1aHex(folderRows.map(f => `${f.id}:${f.name}`).join("|"))
   return [
     includeArchived ? "arch:1" : "arch:0",
     `snap:${snap?.digest ?? ""}:${snap?.total ?? 0}`,
     `loc:${local?.n ?? 0}:${local?.max_upd ?? ""}:${local?.arch ?? 0}`,
     `tags:${tags?.n ?? 0}:${tags?.max_at ?? ""}`,
+    `folders:${ticketFolders?.n ?? 0}:${ticketFolders?.max_at ?? ""}:${folderRows.length}:${folderSig}`,
   ].join("|")
 }
 
@@ -940,6 +966,8 @@ async function loadUnifiedTicketsForClustering(io) {
     "SELECT number, uuid, payload FROM local_tickets",
     "SELECT uuid, tag FROM ticket_tags",
     "SELECT name, category FROM statuses",
+    "SELECT id, name, color FROM folders",
+    "SELECT uuid, folder_id FROM ticket_folders",
   ]
   let loaded
   try {
@@ -948,7 +976,7 @@ async function loadUnifiedTicketsForClustering(io) {
     if (!isMissingTableError(err)) throw err
     loaded = await Promise.all(queries.map(sql => safeAll(io, sql)))
   }
-  const [linearRows, localRows, tagRows, statusRows] = loaded
+  const [linearRows, localRows, tagRows, statusRows, folderRows, ticketFolderRows] = loaded
   const tagsByUuid = new Map()
   for (const row of tagRows) {
     let list = tagsByUuid.get(row.uuid)
@@ -958,6 +986,12 @@ async function loadUnifiedTicketsForClustering(io) {
     }
     list.push(row.tag)
   }
+  const folderById = new Map((folderRows ?? []).map(f => [f.id, { id: f.id, name: f.name, color: f.color }]))
+  const folderByUuid = new Map()
+  for (const row of ticketFolderRows ?? []) {
+    const folder = folderById.get(row.folder_id)
+    if (folder) folderByUuid.set(row.uuid, folder)
+  }
 
   const localUuids = new Set(localRows.map(r => r.uuid))
   const localNumbers = new Set(localRows.map(r => r.number))
@@ -965,14 +999,22 @@ async function loadUnifiedTicketsForClustering(io) {
   for (const row of localRows) {
     try {
       const parsed = JSON.parse(row.payload)
-      combined.push({ ...parsed, tags: tagsByUuid.get(row.uuid) ?? [] })
+      combined.push({
+        ...parsed,
+        tags: tagsByUuid.get(row.uuid) ?? [],
+        folder: folderByUuid.get(row.uuid) ?? null,
+      })
     } catch { /* skip malformed */ }
   }
   for (const row of linearRows) {
     if (localUuids.has(row.uuid) || localNumbers.has(row.number)) continue
     try {
       const parsed = JSON.parse(row.payload)
-      combined.push({ ...parsed, tags: tagsByUuid.get(row.uuid) ?? [] })
+      combined.push({
+        ...parsed,
+        tags: tagsByUuid.get(row.uuid) ?? [],
+        folder: folderByUuid.get(row.uuid) ?? null,
+      })
     } catch { /* skip malformed */ }
   }
 
@@ -1004,8 +1046,7 @@ export async function recomputeClusters(db, { includeArchived, force = true, now
 
     if (!force && existingMeta.updatedAt && existingMeta.fingerprint === fingerprint &&
         existingMeta.includeArchived === useArchived) {
-      const rows = await safeAll(io,
-        "SELECT id,name,summary,color,keywords,top_tags,top_project,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC")
+      const rows = await readClusterRows(io)
       return { meta: existingMeta, clusters: rows.map(formatClusterRow), skipped: true }
     }
 
@@ -1085,86 +1126,104 @@ export async function recomputeClusters(db, { includeArchived, force = true, now
       }
     }
 
-    const statements = [
-      { sql: "DELETE FROM ticket_clusters" },
-      { sql: "DELETE FROM clusters" },
-    ]
-    // Multi-row inserts stay well under D1's 100-parameter-per-statement limit while cutting round-trips ~10x.
-    const CLUSTER_BATCH = 8
-    for (let i = 0; i < analysis.clusters.length; i += CLUSTER_BATCH) {
-      const slice = analysis.clusters.slice(i, i + CLUSTER_BATCH)
-      const placeholders = slice.map(() => "(?,?,?,?,?,?,?,?,?,?,?)").join(",")
-      const args = []
-      for (const cluster of slice) {
-        args.push(
-          cluster.id,
-          cluster.name,
-          cluster.summary,
-          cluster.color,
-          JSON.stringify(cluster.keywords),
-          JSON.stringify(cluster.topTags),
-          cluster.topProject,
-          cluster.size,
-          cluster.cohesion,
-          cluster.createdAt,
-          cluster.updatedAt,
-        )
+    const buildStatements = topCol => {
+      const statements = [
+        { sql: "DELETE FROM ticket_clusters" },
+        { sql: "DELETE FROM clusters" },
+      ]
+      // Multi-row inserts stay well under D1's 100-parameter-per-statement limit while cutting round-trips ~10x.
+      const CLUSTER_BATCH = 8
+      for (let i = 0; i < analysis.clusters.length; i += CLUSTER_BATCH) {
+        const slice = analysis.clusters.slice(i, i + CLUSTER_BATCH)
+        const placeholders = slice.map(() => "(?,?,?,?,?,?,?,?,?,?,?)").join(",")
+        const args = []
+        for (const cluster of slice) {
+          args.push(
+            cluster.id,
+            cluster.name,
+            cluster.summary,
+            cluster.color,
+            JSON.stringify(cluster.keywords),
+            JSON.stringify(cluster.topTags),
+            cluster.topFolder,
+            cluster.size,
+            cluster.cohesion,
+            cluster.createdAt,
+            cluster.updatedAt,
+          )
+        }
+        statements.push({
+          sql: `INSERT OR REPLACE INTO clusters
+            (id, name, summary, color, keywords, top_tags, ${topCol}, size, cohesion, created_at, updated_at)
+            VALUES ${placeholders}`,
+          args,
+        })
+      }
+      const assignmentEntries = [...analysis.assignments.entries()]
+      const ASSIGN_BATCH = 15
+      for (let i = 0; i < assignmentEntries.length; i += ASSIGN_BATCH) {
+        const slice = assignmentEntries.slice(i, i + ASSIGN_BATCH)
+        const placeholders = slice.map(() => "(?,?,?,?,?)").join(",")
+        const args = []
+        for (const [uuid, info] of slice) {
+          args.push(
+            uuid,
+            info.clusterId,
+            info.score,
+            JSON.stringify(info.neighbors),
+            analysis.meta.updatedAt,
+          )
+        }
+        statements.push({
+          sql: `INSERT OR REPLACE INTO ticket_clusters
+            (uuid, cluster_id, score, neighbors, assigned_at)
+            VALUES ${placeholders}`,
+          args,
+        })
       }
       statements.push({
-        sql: `INSERT OR REPLACE INTO clusters
-          (id, name, summary, color, keywords, top_tags, top_project, size, cohesion, created_at, updated_at)
-          VALUES ${placeholders}`,
-        args,
-      })
-    }
-    const assignmentEntries = [...analysis.assignments.entries()]
-    const ASSIGN_BATCH = 15
-    for (let i = 0; i < assignmentEntries.length; i += ASSIGN_BATCH) {
-      const slice = assignmentEntries.slice(i, i + ASSIGN_BATCH)
-      const placeholders = slice.map(() => "(?,?,?,?,?)").join(",")
-      const args = []
-      for (const [uuid, info] of slice) {
-        args.push(
-          uuid,
-          info.clusterId,
-          info.score,
-          JSON.stringify(info.neighbors),
+        sql: `INSERT OR REPLACE INTO cluster_meta
+          (singleton, fingerprint, include_archived, ticket_count, cluster_count, clustered_count, unclustered_count, updated_at)
+          VALUES (1,?,?,?,?,?,?,?)`,
+        args: [
+          fingerprint,
+          useArchived ? 1 : 0,
+          analysis.meta.ticketCount,
+          analysis.meta.clusterCount,
+          analysis.meta.clusteredCount,
+          analysis.meta.unclusteredCount,
           analysis.meta.updatedAt,
-        )
-      }
-      statements.push({
-        sql: `INSERT OR REPLACE INTO ticket_clusters
-          (uuid, cluster_id, score, neighbors, assigned_at)
-          VALUES ${placeholders}`,
-        args,
+        ],
       })
+      return statements
     }
-    statements.push({
-      sql: `INSERT OR REPLACE INTO cluster_meta
-        (singleton, fingerprint, include_archived, ticket_count, cluster_count, clustered_count, unclustered_count, updated_at)
-        VALUES (1,?,?,?,?,?,?,?)`,
-      args: [
-        fingerprint,
-        useArchived ? 1 : 0,
-        analysis.meta.ticketCount,
-        analysis.meta.clusterCount,
-        analysis.meta.clusteredCount,
-        analysis.meta.unclusteredCount,
-        analysis.meta.updatedAt,
-      ],
-    })
 
     try {
-      await io.batchRun(statements)
+      await io.batchRun(buildStatements("top_folder"))
     } catch (err) {
-      if (isMissingTableError(err) || isReadOnlyError(err)) {
+      if (isMissingColumnError(err)) {
+        try {
+          await io.run("ALTER TABLE clusters RENAME COLUMN top_project TO top_folder")
+          await io.batchRun(buildStatements("top_folder"))
+        } catch (migrateErr) {
+          if (isMissingTableError(migrateErr) || isReadOnlyError(migrateErr)) {
+            return {
+              meta: { ...analysis.meta, fingerprint },
+              clusters: analysis.clusters,
+              persisted: false,
+            }
+          }
+          await io.batchRun(buildStatements("top_project"))
+        }
+      } else if (isMissingTableError(err) || isReadOnlyError(err)) {
         return {
           meta: { ...analysis.meta, fingerprint },
           clusters: analysis.clusters,
           persisted: false,
         }
+      } else {
+        throw err
       }
-      throw err
     }
 
     return {
@@ -1222,8 +1281,7 @@ export async function listClusters(db) {
   const [metaRow, clusterRows] = await Promise.all([
     safeFirst(io,
       "SELECT fingerprint, include_archived, ticket_count, cluster_count, clustered_count, unclustered_count, updated_at FROM cluster_meta WHERE singleton=1"),
-    safeAll(io,
-      "SELECT id,name,summary,color,keywords,top_tags,top_project,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC"),
+    readClusterRows(io),
   ])
   return {
     meta: formatClusterMeta(metaRow),
@@ -1257,9 +1315,10 @@ export async function getClusterDetail(db, ref) {
   }]))
 
   const byUuid = new Map()
+  const folderByUuid = new Map()
   if (uuids.length) {
     const jsonUuids = JSON.stringify(uuids)
-    const [localRows, linearRows] = await Promise.all([
+    const [localRows, linearRows, folderRows] = await Promise.all([
       safeAll(io,
         "SELECT uuid, payload FROM local_tickets WHERE uuid IN (SELECT value FROM json_each(?))",
         jsonUuids),
@@ -1268,12 +1327,20 @@ export async function getClusterDetail(db, ref) {
          WHERE snapshot=(SELECT digest FROM current_snapshot WHERE singleton=1)
            AND uuid IN (SELECT value FROM json_each(?))`,
         jsonUuids),
+      safeAll(io,
+        `SELECT tf.uuid, f.id, f.name, f.color
+         FROM ticket_folders tf JOIN folders f ON f.id = tf.folder_id
+         WHERE tf.uuid IN (SELECT value FROM json_each(?))`,
+        jsonUuids),
     ])
     for (const r of linearRows) {
       try { byUuid.set(r.uuid, JSON.parse(r.payload)) } catch { /* skip */ }
     }
     for (const r of localRows) {
       try { byUuid.set(r.uuid, { ...JSON.parse(r.payload), source: "leisure" }) } catch { /* skip */ }
+    }
+    for (const r of folderRows) {
+      folderByUuid.set(r.uuid, { id: r.id, name: r.name, color: r.color })
     }
   }
 
@@ -1289,7 +1356,7 @@ export async function getClusterDetail(db, ref) {
         status: rec.status,
         priority: rec.priority,
         assignee: rec.assignee,
-        project: rec.project,
+        folder: folderByUuid.get(m.uuid) ?? null,
         archivedAt: rec.archivedAt ?? null,
         updatedAt: rec.updatedAt,
         clusterScore: info?.score ?? 0,

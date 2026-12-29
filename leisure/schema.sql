@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS people (
   created_at TEXT NOT NULL
 );
 
--- Automatic ticket cluster analysis (TF-IDF + tags/project/relations).
+-- Automatic ticket cluster analysis (TF-IDF + tags/folder/relations).
 CREATE TABLE IF NOT EXISTS cluster_meta (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   fingerprint TEXT NOT NULL DEFAULT '',
@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS clusters (
   color TEXT NOT NULL DEFAULT 'teal',
   keywords TEXT NOT NULL DEFAULT '[]',
   top_tags TEXT NOT NULL DEFAULT '[]',
-  top_project TEXT NOT NULL DEFAULT '',
+  top_folder TEXT NOT NULL DEFAULT '',
   size INTEGER NOT NULL DEFAULT 0,
   cohesion REAL NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,

@@ -547,7 +547,7 @@ export async function createFolder(db, input, now = Date.now()) {
   return formatFolderRow({ id, name, description, color, created_at: createdAt })
 }
 
-export async function updateFolder(db, input) {
+export async function updateFolder(db, input, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const id = cleanText(input?.id, 64, "Folder ID", true)
   const existing = await io.first(
@@ -566,16 +566,20 @@ export async function updateFolder(db, input) {
     "UPDATE folders SET name=?, description=?, color=? WHERE id=?",
     name, description, color, id,
   )
+  if (name !== existing.name) {
+    await finishClusterSync(db, now, scheduleClusterSync)
+  }
   return formatFolderRow({ ...existing, name, description, color })
 }
 
-export async function deleteFolder(db, id) {
+export async function deleteFolder(db, id, { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const cleanId = cleanText(id, 64, "Folder ID", true)
   const existing = await io.first("SELECT id FROM folders WHERE id=?", cleanId)
   if (!existing) throw orgError("Folder not found", 404)
   await io.run("DELETE FROM ticket_folders WHERE folder_id=?", cleanId)
   await io.run("DELETE FROM folders WHERE id=?", cleanId)
+  await finishClusterSync(db, Date.now(), scheduleClusterSync)
   return { id: cleanId, deleted: true }
 }
 
@@ -957,11 +961,12 @@ export async function setTicketCycle(db, ref, cycleId, now = Date.now()) {
   return { uuid, cycleId: cleanId }
 }
 
-export async function setTicketFolder(db, ref, folderId, now = Date.now()) {
+export async function setTicketFolder(db, ref, folderId, now = Date.now(), { scheduleClusterSync } = {}) {
   const io = adapter(db)
   const uuid = await resolveTicketUuid(db, ref)
   if (folderId == null || folderId === "") {
     await io.run("DELETE FROM ticket_folders WHERE uuid=?", uuid)
+    await finishClusterSync(db, now, scheduleClusterSync)
     return { uuid, folderId: null }
   }
   const cleanId = cleanText(folderId, 64, "Folder ID", true)
@@ -971,6 +976,7 @@ export async function setTicketFolder(db, ref, folderId, now = Date.now()) {
     "INSERT OR REPLACE INTO ticket_folders (uuid, folder_id, assigned_at) VALUES (?,?,?)",
     uuid, cleanId, new Date(now).toISOString(),
   )
+  await finishClusterSync(db, now, scheduleClusterSync)
   return { uuid, folderId: cleanId }
 }
 
@@ -1062,7 +1068,7 @@ export async function loadOrgState(db, today = todayISO()) {
     "SELECT uuid,tag FROM ticket_tags",
     "SELECT id,name,category,color,position,created_at FROM statuses ORDER BY position ASC, name COLLATE NOCASE ASC",
     "SELECT id,username,display_name,email,avatar,color,created_at FROM people ORDER BY username COLLATE NOCASE ASC",
-    "SELECT id,name,summary,color,keywords,top_tags,top_project,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC",
+    "SELECT id,name,summary,color,keywords,top_tags,top_folder,size,cohesion,created_at,updated_at FROM clusters ORDER BY size DESC, cohesion DESC, name COLLATE NOCASE ASC",
     "SELECT uuid,cluster_id,score,neighbors FROM ticket_clusters",
     "SELECT fingerprint,include_archived,ticket_count,cluster_count,clustered_count,unclustered_count,updated_at FROM cluster_meta WHERE singleton=1",
     "SELECT id,ticket_uuid,filename,content_type,size,sha256,uploaded_by,created_at FROM ticket_attachments ORDER BY created_at ASC",
@@ -1071,8 +1077,17 @@ export async function loadOrgState(db, today = todayISO()) {
   try {
     loaded = await io.batchAll(queries)
   } catch (err) {
-    if (!/no such table/i.test(err?.message ?? "")) throw err
-    loaded = await Promise.all(queries.map(sql => safeAll(io, sql)))
+    if (!/no such table|no such column|has no column named/i.test(err?.message ?? "")) throw err
+    const fallbackQueries = queries.map(sql =>
+      sql.includes("top_folder") ? sql.replace("top_folder", "top_project AS top_folder") : sql)
+    loaded = await Promise.all(fallbackQueries.map(async sql => {
+      try {
+        return await safeAll(io, sql)
+      } catch (inner) {
+        if (/no such column|has no column named/i.test(inner?.message ?? "")) return []
+        throw inner
+      }
+    }))
   }
   const [
     cyclesRaw, foldersRaw, tagsRaw, tcRaw, tfRaw, ttRaw, statusesRaw, peopleRaw,
@@ -1581,8 +1596,8 @@ export async function handleOrgAction(db, path, data, { store = null, scheduleCl
     case "/folders":
       switch (action) {
         case "create": return await createFolder(db, data)
-        case "update": return await updateFolder(db, data)
-        case "delete": return await deleteFolder(db, data.id)
+        case "update": return await updateFolder(db, data, Date.now(), clusterOpts)
+        case "delete": return await deleteFolder(db, data.id, clusterOpts)
         default: throw orgError("Unknown folder action")
       }
     case "/tags":
@@ -1622,7 +1637,7 @@ export async function handleOrgAction(db, path, data, { store = null, scheduleCl
         case "delete": return await deleteLocalTicket(db, data.uuid || data.id, { store, ...clusterOpts })
         case "comment": return await addLocalComment(db, data, Date.now(), clusterOpts)
         case "set-cycle": return await setTicketCycle(db, data.id, data.cycleId)
-        case "set-folder": return await setTicketFolder(db, data.id, data.folderId)
+        case "set-folder": return await setTicketFolder(db, data.id, data.folderId, Date.now(), clusterOpts)
         case "add-tag": return await addTicketTag(db, data.id, data.tag, data.color, Date.now(), clusterOpts)
         case "remove-tag": return await removeTicketTag(db, data.id, data.tag, Date.now(), clusterOpts)
         default: throw orgError("Unknown ticket action")

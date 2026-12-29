@@ -28,7 +28,7 @@ function details(issue) {
   return [
     name(issue.status),
     issue.cycle ? `${line(issue.cycle.name)} (${issue.cycle.status})` : "",
-    issue.folder ? `Folder: ${line(issue.folder.name)}` : name(issue.project),
+    issue.folder ? `Folder: ${line(issue.folder.name)}` : "",
     name(issue.priority?.name) ||
       (issue.priority != null ? `P${name(issue.priority)}` : ""),
     name(issue.assignee) || "Unassigned",
@@ -90,7 +90,7 @@ export function formatClusterDetail({ cluster, tickets = [] }) {
   const pct = Math.round((cluster.cohesion ?? 0) * 100)
   const lines = [
     `${line(cluster.name)}  [${cluster.id}]`,
-    `${cluster.size} tickets · ${pct}% cohesion${cluster.topProject ? ` · Project: ${line(cluster.topProject)}` : ""}`,
+    `${cluster.size} tickets · ${pct}% cohesion${cluster.topFolder ? ` · Folder: ${line(cluster.topFolder)}` : ""}`,
   ]
   if (cluster.topTags?.length) lines.push(`Tags      ${cluster.topTags.map(t => "#" + t).join(", ")}`)
   if (cluster.keywords?.length) lines.push(`Keywords  ${cluster.keywords.join(", ")}`)

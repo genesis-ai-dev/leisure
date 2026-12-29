@@ -36,11 +36,17 @@ export function memoryReplica() {
 
 function prepare(db, write) {
   db.exec("PRAGMA busy_timeout=10000; PRAGMA temp_store=MEMORY;")
-  if (write) db.exec(schema + `
+  if (write) {
+    db.exec(schema + `
     CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
       identifier, title, description, comments, tags, tokenize='unicode61'
     );
   `)
+    const cols = new Set(db.prepare("PRAGMA table_info(clusters)").all().map(c => c.name))
+    if (cols.has("top_project") && !cols.has("top_folder")) {
+      db.exec("ALTER TABLE clusters RENAME COLUMN top_project TO top_folder")
+    }
+  }
   return db
 }
 
@@ -71,7 +77,7 @@ export function install(db, data, previous) {
       put.run(data.meta.digest, n, i.uuid, i.status, i.archivedAt ? 1 : 0, encode(i))
       const text = [i.description, ...i.documents.map(d => d.content)].join("\n")
       index.run(n, i.id, i.title, text,
-        i.comments.map(c => c.body).join("\n"), [...i.labels, i.project, i.assignee].join(" "))
+        i.comments.map(c => c.body).join("\n"), [...i.labels, i.assignee].join(" "))
     }
     db.prepare("INSERT OR REPLACE INTO current_snapshot VALUES(1,?,?,?)")
       .run(data.meta.digest, data.meta.captured, data.meta.total)
