@@ -200,9 +200,30 @@ try {
 
   await page.keyboard.press("/")
   const search = page.getByRole("searchbox")
+  const searchBox = page.locator("#search-box")
   await expect(search).toBeFocused()
+
+  // Search loading animation shows in both search bar and ticket list while searching
+  let releaseSearch
+  const searchGate = new Promise(resolve => { releaseSearch = resolve })
+  const slowSearchRoute = async route => {
+    const body = route.request().postDataJSON?.()
+    if (body?.query === "notebook 2") await searchGate
+    await route.continue()
+  }
+  await page.route("**/list", slowSearchRoute)
   await search.fill("notebook 2")
+  await expect(searchBox).toHaveClass(/is-searching/)
+  await expect(searchBox.locator(".search-spinner")).toBeVisible()
+  await expect(searchBox.locator(".search-icon")).toBeHidden()
+  await expect(page.locator("#list .donket-loader-list")).toContainText("Searching tickets…")
+  releaseSearch()
+  await page.unroute("**/list", slowSearchRoute)
   await expect(detail.getByRole("heading")).toHaveText("Offline notebook 29")
+  await expect(searchBox).not.toHaveClass(/is-searching/)
+  await expect(searchBox.locator(".search-spinner")).toBeHidden()
+  await expect(searchBox.locator(".search-icon")).toBeVisible()
+
   await page.keyboard.press("ArrowDown")
   await expect(detail.getByRole("heading")).toHaveText("Offline notebook 28")
   await search.press("Enter")

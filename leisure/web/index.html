@@ -57,9 +57,23 @@
       </svg>
       <span class="brand-word"><span class="brand-don">DON</span><span class="brand-ket">KET</span></span>
     </div>
-    <label class="search">
-      <svg viewBox="0 0 20 20" aria-hidden="true">
+    <label id="search-box" class="search">
+      <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true">
         <circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4 4"/>
+      </svg>
+      <svg class="donket-spinner search-spinner" viewBox="20 8 56 76" fill="none" aria-hidden="true">
+        <g class="donket-mini-ear-l">
+          <path d="M36 37 C31 27 29 17 32 13 C35 10 40 16 43 27 L44 35 Z" fill="#324258" stroke="#23334C" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M37 32 C34 25 33 19 34.5 17 C36 18.5 38 24 40 30 Z" fill="#ECEAE8"/>
+        </g>
+        <g class="donket-mini-ear-r">
+          <path d="M60 37 C65 27 67 17 64 13 C61 10 56 16 53 27 L52 35 Z" fill="#324258" stroke="#23334C" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M59 32 C62 25 63 19 61.5 17 C60 18.5 58 24 56 30 Z" fill="#ECEAE8"/>
+        </g>
+        <circle class="donket-ring-track" cx="48" cy="58" r="22" stroke-width="6"/>
+        <g class="donket-spinner-rot">
+          <circle class="donket-spinner-arc" cx="48" cy="58" r="22" stroke="#2361C6" stroke-width="6" stroke-linecap="round"/>
+        </g>
       </svg>
       <input id="search" type="search" placeholder="Search tickets"
         aria-label="Search tickets" autocomplete="off" spellcheck="false">

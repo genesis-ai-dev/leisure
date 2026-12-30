@@ -294,6 +294,12 @@ export function renderDetailLoading(label = "Loading ticket…", { showWordmark 
 export function renderListLoading(label = "Hauling tickets…") {
   const list = document.getElementById("list")
   if (!list) return
+  const existing = list.querySelector(".donket-loader-list")
+  if (existing && list.childElementCount === 1) {
+    const caption = existing.querySelector(".donket-loader-caption")
+    if (caption) caption.textContent = label
+    return
+  }
   const box = el("div", "donket-loader donket-loader-list")
   box.setAttribute("role", "status")
   box.append(donketQueueSvg(), el("p", "donket-loader-caption", label))

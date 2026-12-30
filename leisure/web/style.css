@@ -64,9 +64,26 @@ kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; backg
 .donket-ticket-halo { stroke: var(--donket-cutout, #fffefa) }
 dialog.hosted { --donket-cutout: #ffffff }
 .search {
+  position: relative; overflow: hidden;
   margin: 0 14px; padding: 0 10px; height: 36px;
   background: white; border: 1px solid #d7deda; border-radius: 9px;
   color: var(--muted); box-shadow: 0 1px 3px #14332909;
+  transition: border-color .15s ease;
+}
+.search::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: 2px; height: 2px;
+  border-radius: 999px; pointer-events: none; opacity: 0;
+  background: linear-gradient(90deg, transparent 0%, #2361C6 45%, #148573 70%, transparent 100%);
+  background-size: 45% 100%; background-repeat: no-repeat;
+  transition: opacity .15s ease;
+}
+.search-spinner { display: none; width: 17px; height: 19px }
+.search.is-searching { border-color: #9dc6ba }
+.search.is-searching .search-icon { display: none }
+.search.is-searching .search-spinner { display: block }
+.search.is-searching::after {
+  opacity: 1;
+  animation: donketSearchSweep 1.15s ease-in-out infinite;
 }
 #search { min-width: 0; flex: 1; color: var(--ink); outline: none }
 #search::placeholder { color: var(--muted) }
@@ -634,6 +651,10 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
   0%, 100% { transform: rotate(0deg) }
   50% { transform: rotate(8deg) }
 }
+@keyframes donketSearchSweep {
+  0% { background-position: -60% 0 }
+  100% { background-position: 160% 0 }
+}
 
 .donket-mascot.is-animated .donket-head { transform-origin: 54px 88px; animation: donketHeadSpit 2.4s ease-in-out infinite }
 .donket-mascot.is-animated .donket-ear-l { transform-origin: 48px 46px; animation: donketEarLeft 2.4s ease-in-out infinite }
@@ -662,6 +683,7 @@ h1 { font-size: 17px; letter-spacing: -.45px; margin: 0 }
 
 @media (prefers-reduced-motion: reduce) {
   .donket-mascot.is-animated *, .donket-queue-svg *, .donket-spinner * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important }
+  .search.is-searching::after { animation: none; background: #2361C6; opacity: .5 }
 }
 .detail-sticky {
   position: sticky; top: 0; z-index: 15;

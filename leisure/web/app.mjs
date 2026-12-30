@@ -9,6 +9,7 @@ import {
 
 const el = id => document.getElementById(id)
 const search = el("search")
+const searchBox = el("search-box")
 const dialog = el("signin")
 const ticketDialog = el("ticket-dialog")
 const cycleDialog = el("cycle-dialog")
@@ -1162,6 +1163,14 @@ function setMessage(text = "", { loading = false } = {}) {
   else box.textContent = text
 }
 
+function setSearching(active) {
+  const busy = Boolean(active)
+  if (!searchBox) return
+  searchBox.classList.toggle("is-searching", busy)
+  if (busy) searchBox.setAttribute("aria-busy", "true")
+  else searchBox.removeAttribute("aria-busy")
+}
+
 function signIn(message = "", { loading = false } = {}) {
   clear()
   setPasswordVisible(false)
@@ -1235,6 +1244,7 @@ function clear() {
   if (el("sidebar-cluster-search")) el("sidebar-cluster-search").value = ""
   updateHistoryButtons()
   setStatus("")
+  setSearching(false)
   el("refresh").classList.remove("is-loading")
   el("refresh").disabled = false
   el("heading").textContent = lane
@@ -1450,8 +1460,8 @@ async function select(id, open = true, {
 
 async function load({
   more = false, refresh = false, preserve = false, silent = false, navigate = false,
-  fromHistory = false, refreshDetail = true, clearCommentDraft = false, clearTagDraft = false,
-  statusMessage = "", limit,
+  searching = false, fromHistory = false, refreshDetail = true, clearCommentDraft = false,
+  clearTagDraft = false, statusMessage = "", limit,
 } = {}) {
   if (more && (loadingMore || loadingList)) return
   clearTimeout(timer)
@@ -1461,6 +1471,7 @@ async function load({
     loadingList = !silent
     loadingMore = false
     jumpingBottom = false
+    if (!silent) setSearching(searching)
     if (!silent && el("list-sentinel")) el("list-sentinel").hidden = true
     if (!silent && !fromHistory) recordViewHistory()
   }
@@ -1612,6 +1623,7 @@ async function load({
   if (servedFromCache) {
     await applyListData(cachedList.data, { fromCache: true })
     if (version !== listing) return
+    setSearching(false)
   } else {
     if (!silent) {
       setStatus(refresh ? "Refreshing tickets…" : "", { loading: refresh })
@@ -1622,12 +1634,16 @@ async function load({
       loadingMore = true
       syncListFooter()
     }
-    if (!more && !silent && (navigate || !digest)) {
+    if (!more && !silent && (navigate || searching || !digest)) {
       const initialBoot = !digest
-      renderListLoading(refresh ? "Refreshing queue…" : "Hauling tickets…")
-      renderDetailLoading(initialBoot ? "Hauling tickets…" : "Loading tickets…", {
-        showWordmark: initialBoot,
-      })
+      if (searching) {
+        renderListLoading(query.trim() ? "Searching tickets…" : "Hauling tickets…")
+      } else {
+        renderListLoading(refresh ? "Refreshing queue…" : "Hauling tickets…")
+        renderDetailLoading(initialBoot ? "Hauling tickets…" : "Loading tickets…", {
+          showWordmark: initialBoot,
+        })
+      }
     }
   }
 
@@ -1660,6 +1676,7 @@ async function load({
     problem(error)
   } finally {
     if (version === listing && !silent) {
+      setSearching(false)
       el("refresh").classList.remove("is-loading")
       el("refresh").disabled = false
     }
@@ -3326,7 +3343,12 @@ search.oninput = () => {
   listing++
   reading++
   clearTimeout(timer)
-  timer = setTimeout(load, hosted ? 280 : 100)
+  if (search.value === loadedQuery && !loadingList && !el("list").querySelector(".donket-loader-list")) {
+    setSearching(false)
+    return
+  }
+  setSearching(true)
+  timer = setTimeout(() => void load({ searching: true }), hosted ? 280 : 100)
 }
 
 document.addEventListener("keydown", async event => {
@@ -3373,11 +3395,13 @@ document.addEventListener("keydown", async event => {
     } else if (document.body.dataset.detail === "true") el("back").click()
     else if (search.value) {
       search.value = ""
-      void load()
+      void load({ searching: true })
     } else search.blur()
   } else if (event.key === "Enter" && event.target === search) {
     event.preventDefault()
-    if (loadedQuery !== search.value) await load()
+    if (loadedQuery !== search.value || el("list").querySelector(".donket-loader-list")) {
+      await load({ searching: true })
+    }
     if (selected && loadedQuery === search.value) {
       document.body.dataset.detail = "true"
       el("detail").focus()
